@@ -423,7 +423,7 @@
       #set text(font: THEME.font-cn, size: 9.5pt, fill: THEME.ink-sub)
       #set par(leading: 0.62em)
       #text(font: THEME.font-en, size: 9.9pt, weight: "bold", fill: THEME.navy)[#en-term]
-      #text(fill: THEME.divider)[ / ]
+      #text(fill: THEME.divider, " / ")
       #text(font: THEME.font-sans, weight: "bold", fill: THEME.ink)[#cn-term]
       #if page-ref != none [ #cite-page(lang: "zh")[#page-ref]]
       #text[：#desc]
