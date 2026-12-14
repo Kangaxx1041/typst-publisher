@@ -1,0 +1,108 @@
+name: Osprey Typst PDF Publisher
+
+on:
+  # 1. 手动一键运行（支持勾选强制全库重编）
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "强制全库重编（修改 Typst 模板后勾选）"
+        type: boolean
+        default: false
+      target_doc_id:
+        description: "可选：仅编译单个 Google Doc ID（留空则全库增量巡检）"
+        type: string
+        default: ""
+  # 2. 接收 Apps Script v2.9.5-LTS 写完后的秒级 Webhook 唤醒
+  repository_dispatch:
+    types: [osprey_doc_ready]
+  # 3. 兜底定时巡检（每 30 分钟增量扫一次，无改动约 15 秒极速结束）
+  schedule:
+    - cron: "*/30 * * * *"
+
+concurrency:
+  group: osprey-typst-publish
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install Typst CLI
+        uses: typst-community/setup-typst@v4
+        with:
+          typst-version: "0.13.1"
+
+      - name: Cache 4 Whitelist Static Fonts
+        id: cache-fonts
+        uses: actions/cache@v4
+        with:
+          path: fonts
+          key: osprey-fonts-static-v1
+
+      - name: Download 4 Whitelist Static Fonts (First Run Only)
+        if: steps.cache-fonts.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p fonts
+          # 1 & 2. Noto Serif CJK SC & Noto Sans CJK SC (官方静态 OTF，避免可变字体警告)
+          curl -fL -o fonts/NotoSerifCJKsc-Regular.otf \
+            "https://github.com/notofonts/noto-cjk/raw/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf"
+          curl -fL -o fonts/NotoSerifCJKsc-Bold.otf \
+            "https://github.com/notofonts/noto-cjk/raw/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf"
+          curl -fL -o fonts/NotoSansCJKsc-Regular.otf \
+            "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+          curl -fL -o fonts/NotoSansCJKsc-Bold.otf \
+            "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf"
+
+          # 3. Inter (官方 v4.1 静态 TTF)
+          curl -fL -o /tmp/inter.zip \
+            "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
+          unzip -j -o /tmp/inter.zip \
+            "extras/ttf/Inter-Regular.ttf" \
+            "extras/ttf/Inter-Bold.ttf" \
+            "extras/ttf/Inter-Italic.ttf" \
+            "extras/ttf/Inter-BoldItalic.ttf" \
+            -d fonts/
+
+          # 4. Newsreader (通过 Google Fonts manifest 精准下载静态 14pt TTF)
+          python3 - <<'PY'
+          import json, pathlib, requests
+          r = requests.get("https://fonts.google.com/download/list?family=Newsreader", timeout=60)
+          r.raise_for_status()
+          body = r.text.lstrip(")]}'\n")
+          refs = json.loads(body)["manifest"]["fileRefs"]
+          wanted = (
+              "static/Newsreader_14pt-Regular.ttf",
+              "static/Newsreader_14pt-Bold.ttf",
+              "static/Newsreader_14pt-Italic.ttf",
+              "static/Newsreader_14pt-BoldItalic.ttf",
+          )
+          saved = 0
+          for ref in refs:
+              fn = ref.get("filename", "")
+              if fn in wanted:
+                  out = pathlib.Path("fonts") / pathlib.Path(fn).name
+                  out.write_bytes(requests.get(ref["url"], timeout=60).content)
+                  saved += 1
+          assert saved == 4, f"Newsreader static files found: {saved}"
+          PY
+
+          ls -lh fonts/
+
+      - name: Run Auto-Inspection & Publish PDFs
+        env:
+          GAS_BRIDGE_URL: ${{ secrets.GAS_BRIDGE_URL }}
+          GAS_BRIDGE_SECRET: ${{ secrets.GAS_BRIDGE_SECRET }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild || 'false' }}
+          TARGET_DOC_ID: ${{ github.event.inputs.target_doc_id || github.event.client_payload.doc_id || '' }}
+        run: python3 scripts/build_osprey_pdfs.py
