@@ -1,7 +1,7 @@
 // =========================================================================
-// Osprey 拆书库 · Typst 基准模板 (v2.9.5-Parity Hardened)
-// 1:1 忠实复刻 GAS v2.9.5 视觉基线 + 居中「3 / 14」页脚
-// 已内置四字体静默回退链，杜绝中英混排或特殊箭头触发字体警告
+// Osprey 拆书库 · Typst 基准模板 (v2.9.5-Parity r2 · 行距/段距 1:1 校准版)
+// 严格对齐 Google Docs v2.9.5 真实基线距（中 ~18.8pt / 英 ~18.2pt）与段落呼吸感
+// 后续平板微调（字号/行距/页边距/极淡暖底）统一在此文件顶部 THEME 参数区调整
 // =========================================================================
 
 #let _f-cn = sys.inputs.at("font_cn", default: "Noto Serif CJK SC")
@@ -10,7 +10,7 @@
 #let _f-sans-en = sys.inputs.at("font_sans_en", default: "Inter")
 
 #let THEME = (
-  // 字体回退链：主字体缺字时按顺序在 4 款白名单静态字体内静默回退
+  // 字体回退链（4 款白名单静态字体内静默回退）
   font-cn: (_f-cn, _f-sans, _f-en, _f-sans-en),
   font-en: (_f-en, _f-sans-en, _f-cn, _f-sans),
   font-sans: (_f-sans, _f-sans-en, _f-cn),
@@ -22,6 +22,13 @@
   margin-bottom: 44pt,
   margin-left: 44pt,
   margin-right: 44pt,
+
+  // 基准行距与段距（已按 Typst cap-height/baseline 模型 1:1 换算对齐 v2.9.5）
+  zh-leading: 1.15em,       // 10pt 中文基线距 ≈ 18.8pt
+  zh-par-gap: 14.5pt,       // 中文段/列表间（比行内多 3pt 呼吸）
+  en-leading: 1.12em,       // 10pt 英文基线距 ≈ 18.2pt
+  en-par-gap: 16.5pt,       // 英文段/列表间（比行内多 5.3pt 呼吸）
+  en-cross-gap: 18.5pt,     // 英文 04 节跨时代列表项间距
 
   // 色板（与 v2.9.5 逐像素一致）
   navy: rgb("#1B365D"),
@@ -77,20 +84,20 @@
     },
   )
   set text(font: THEME.font-cn, size: 10pt, fill: THEME.ink, lang: "zh", region: "cn")
-  set par(justify: false, leading: 0.72em, spacing: 3pt)
+  set par(justify: false, leading: THEME.zh-leading, spacing: THEME.zh-par-gap)
   body
 }
 
 #let zh-edition(body) = {
   set text(font: THEME.font-cn, size: 10pt, fill: THEME.ink, lang: "zh", region: "cn")
-  set par(justify: false, leading: 0.72em, spacing: 3pt)
+  set par(justify: false, leading: THEME.zh-leading, spacing: THEME.zh-par-gap)
   body
 }
 
 #let en-edition(body) = {
   pagebreak(weak: true)
   set text(font: THEME.font-en, size: 10pt, fill: THEME.ink, lang: "en", region: "us")
-  set par(justify: false, leading: 0.88em, spacing: 5.5pt)
+  set par(justify: false, leading: THEME.en-leading, spacing: THEME.en-par-gap)
   body
 }
 
@@ -101,7 +108,7 @@
   block(
     sticky: true,
     above: 0pt,
-    below: if is-en { 7.5pt } else { 5pt },
+    below: if is-en { 12pt } else { 10pt },
   )[
     #set text(
       font: if is-en { THEME.font-en } else { THEME.font-cn },
@@ -109,7 +116,7 @@
       weight: "bold",
       fill: THEME.navy,
     )
-    #set par(leading: if is-en { 0.60em } else { 0.45em })
+    #set par(leading: if is-en { 0.85em } else { 0.92em })
     #body
   ]
 }
@@ -119,9 +126,9 @@
   block(
     width: 100%,
     sticky: true,
-    above: if is-en { 13pt } else { 10pt },
-    below: if is-en { if cross-era { 6.5pt } else { 6pt } } else { 4pt },
-    inset: (bottom: 3pt),
+    above: if is-en { 24pt } else { 21pt },
+    below: if is-en { if cross-era { 14pt } else { 12pt } } else { 10pt },
+    inset: (bottom: 4pt),
     stroke: (bottom: 1.5pt + THEME.navy),
   )[
     #set text(
@@ -130,7 +137,7 @@
       weight: "bold",
       fill: THEME.navy,
     )
-    #set par(leading: if is-en { 0.62em } else { 0.52em })
+    #set par(leading: if is-en { 0.88em } else { 0.90em })
     #body
   ]
 }
@@ -139,8 +146,8 @@
   let is-en = lang == "en"
   block(
     sticky: true,
-    above: if is-en { 10pt } else { 6.5pt },
-    below: if is-en { 4pt } else { 2pt },
+    above: if is-en { 21pt } else { 18pt },
+    below: if is-en { 12.5pt } else { 10.5pt },
   )[
     #set text(
       font: if is-en { THEME.font-en } else { THEME.font-cn },
@@ -148,7 +155,7 @@
       weight: "bold",
       fill: THEME.ink,
     )
-    #set par(leading: if is-en { 0.65em } else { 0.55em })
+    #set par(leading: if is-en { 0.92em } else { 0.95em })
     #body
   ]
 }
@@ -158,14 +165,14 @@
   block(
     breakable: true,
     above: 0pt,
-    below: if is-en { 5.5pt } else { 3pt },
+    below: if is-en { THEME.en-par-gap } else { THEME.zh-par-gap },
   )[
     #set text(
       font: if is-en { THEME.font-en } else { THEME.font-cn },
       size: 10pt,
       fill: THEME.ink,
     )
-    #set par(leading: if is-en { 0.88em } else { 0.72em })
+    #set par(leading: if is-en { THEME.en-leading } else { THEME.zh-leading })
     #body
   ]
 }
@@ -174,15 +181,19 @@
   let is-en = lang == "en"
   block(
     breakable: true,
-    above: if is-en and cross-era { 1.5pt } else { 0pt },
-    below: if is-en { if cross-era { 7pt } else { 5.5pt } } else { 3pt },
+    above: 0pt,
+    below: if is-en {
+      if cross-era { THEME.en-cross-gap } else { THEME.en-par-gap }
+    } else {
+      THEME.zh-par-gap
+    },
   )[
     #set text(
       font: if is-en { THEME.font-en } else { THEME.font-cn },
       size: 10pt,
       fill: THEME.ink,
     )
-    #set par(leading: if is-en { 0.88em } else { 0.72em })
+    #set par(leading: if is-en { THEME.en-leading } else { THEME.zh-leading })
     #pad(left: 10pt)[
       #grid(
         columns: (10pt, 1fr),
@@ -201,14 +212,15 @@
     #block(
       width: 100%,
       breakable: false,
-      above: 2pt,
-      below: if is-en { 8pt } else { 5pt },
+      above: 4pt,
+      below: if is-en { 10pt } else { 8pt },
       fill: THEME.header-bg,
       stroke: (left: THEME.box-border-w + THEME.header-border),
       inset: (
         left: THEME.box-pad-l,
         right: THEME.box-pad-r,
-        y: if is-en { 6.5pt } else { 5pt },
+        top: if is-en { 8pt } else { 7pt },
+        bottom: if is-en { 9pt } else { 8pt },
       ),
     )[
       #set text(
@@ -216,8 +228,8 @@
         size: if is-en { 9.2pt } else { 9pt },
         fill: THEME.ink-sub,
       )
-      #set par(leading: if is-en { 0.78em } else { 0.58em })
-      #stack(spacing: if is-en { 3.5pt } else { 2.5pt }, ..lines.pos())
+      #set par(leading: if is-en { 1.02em } else { 1.00em })
+      #stack(spacing: if is-en { 12pt } else { 10pt }, ..lines.pos())
     ]
   ]
 }
@@ -229,13 +241,14 @@
       width: 100%,
       breakable: false,
       above: 0pt,
-      below: if is-en { 10pt } else { 7pt },
+      below: if is-en { 14pt } else { 12pt },
       fill: THEME.bluf-bg,
       stroke: (left: THEME.box-border-w + THEME.navy),
       inset: (
         left: THEME.box-pad-l,
         right: THEME.box-pad-r,
-        y: if is-en { 7pt } else { 5.5pt },
+        top: if is-en { 8.5pt } else { 7.5pt },
+        bottom: if is-en { 9.5pt } else { 8.5pt },
       ),
     )[
       #set text(
@@ -243,7 +256,7 @@
         size: if is-en { 10pt } else { 9.8pt },
         fill: THEME.bluf-ink,
       )
-      #set par(leading: if is-en { 0.85em } else { 0.74em })
+      #set par(leading: if is-en { 1.10em } else { 1.15em })
       #body
     ]
   ]
@@ -251,19 +264,25 @@
 
 #let tech-box(lang: "zh", title, next-is-tech: false, ..items) = {
   let is-en = lang == "en"
-  let pad-v = if is-en { 6.5pt } else { 5pt }
-  let inner-gap = if is-en { 4pt } else { 2.5pt }
+  let title-gap = if is-en { 11pt } else { 10pt }
+  let item-gap = if is-en { 13pt } else { 11.5pt }
   pad(left: THEME.box-indent, right: THEME.box-indent-end)[
     #block(
       width: 100%,
       breakable: true,
+      // 相邻两暖灰盒靠 above 精准保留 8–9pt 纯白断口；普通段落后则继承 14.5/16.5pt
       above: if is-en { 9pt } else { 8pt },
-      below: if next-is-tech { 0pt } else if is-en { 8pt } else { 5pt },
+      below: if next-is-tech { 0pt } else if is-en { 13pt } else { 12pt },
       fill: THEME.tech-bg,
       stroke: (left: THEME.box-border-w + THEME.tech-border),
-      inset: (left: THEME.box-pad-l, right: THEME.box-pad-r, y: pad-v),
+      inset: (
+        left: THEME.box-pad-l,
+        right: THEME.box-pad-r,
+        top: if is-en { 8pt } else { 7pt },
+        bottom: if is-en { 9pt } else { 8pt },
+      ),
     )[
-      #block(sticky: true, above: 0pt, below: inner-gap)[
+      #block(sticky: true, above: 0pt, below: title-gap)[
         #set text(
           font: if is-en { THEME.font-sans-en } else { THEME.font-sans },
           size: 9pt,
@@ -277,13 +296,13 @@
         size: if is-en { 9.2pt } else { 9pt },
         fill: THEME.tech-ink,
       )
-      #set par(leading: if is-en { 0.78em } else { 0.60em })
+      #set par(leading: if is-en { 1.02em } else { 1.00em })
       #let arr = items.pos()
       #for (idx, it) in arr.enumerate() {
         block(
           breakable: false,
           above: 0pt,
-          below: if idx == arr.len() - 1 { 0pt } else { inner-gap },
+          below: if idx == arr.len() - 1 { 0pt } else { item-gap },
         )[
           #grid(
             columns: (10pt, 1fr),
@@ -302,14 +321,15 @@
     #block(
       width: 100%,
       breakable: false,
-      above: if is-en { 4.5pt } else { 2pt },
-      below: if is-en { 8pt } else { 5pt },
+      above: if is-en { 10pt } else { 8pt },
+      below: if is-en { 13pt } else { 11pt },
       fill: THEME.outcome-bg,
       stroke: (left: 2.5pt + THEME.navy-soft),
       inset: (
         left: THEME.box-pad-l,
         right: THEME.box-pad-r,
-        y: if is-en { 5.5pt } else { 4pt },
+        top: if is-en { 7pt } else { 6.5pt },
+        bottom: if is-en { 8pt } else { 7.5pt },
       ),
     )[
       #set text(
@@ -317,7 +337,7 @@
         size: 9.6pt,
         fill: THEME.outcome-ink,
       )
-      #set par(leading: if is-en { 0.80em } else { 0.72em })
+      #set par(leading: if is-en { 1.05em } else { 1.10em })
       #body
     ]
   ]
@@ -328,7 +348,7 @@
 #let _inline-badge(fg, bg, font-fam, size-pt, label) = {
   box(
     fill: bg,
-    inset: (x: 2pt, y: 0.8pt),
+    inset: (x: 2pt, y: 1pt),
     outset: (y: 0.6pt),
     radius: 1pt,
   )[
@@ -381,16 +401,17 @@
     width: 100%,
     sticky: true,
     above: 0pt,
-    below: 3pt,
-    inset: (bottom: 3pt),
+    below: if subtitle != none { 7pt } else { 12pt },
+    inset: (bottom: 4pt),
     stroke: (bottom: 1.5pt + THEME.navy),
   )[
     #set text(font: THEME.font-cn, size: 13.5pt, weight: "bold", fill: THEME.navy)
     #title
   ]
   if subtitle != none {
-    block(sticky: true, above: 0pt, below: 6pt)[
+    block(sticky: true, above: 0pt, below: 12pt)[
       #set text(font: THEME.font-sans, size: 8.8pt, fill: THEME.muted)
+      #set par(leading: 0.95em)
       #subtitle
     ]
   }
@@ -401,11 +422,11 @@
     #block(
       width: 100%,
       sticky: true,
-      above: 8pt,
-      below: 3pt,
+      above: 14pt,
+      below: 10pt,
       fill: THEME.bluf-bg,
       stroke: (left: THEME.box-border-w + THEME.navy),
-      inset: (left: THEME.box-pad-l, right: THEME.box-pad-r, y: 3.5pt),
+      inset: (left: THEME.box-pad-l, right: THEME.box-pad-r, top: 5.5pt, bottom: 6.5pt),
     )[
       #text(font: THEME.font-sans, size: 9.5pt, weight: "bold", fill: THEME.navy)[#cn-title]
       #if en-title != [] and en-title != "" [
@@ -422,12 +443,12 @@
       width: 100%,
       breakable: false,
       above: 0pt,
-      below: 4pt,
-      inset: (bottom: 2.5pt),
+      below: 9pt,
+      inset: (bottom: 5.5pt),
       stroke: (bottom: (paint: THEME.glossary-border, thickness: 0.5pt, dash: "dotted")),
     )[
       #set text(font: THEME.font-cn, size: 9.5pt, fill: THEME.ink-sub)
-      #set par(leading: 0.62em)
+      #set par(leading: 1.10em)
       #text(font: THEME.font-en, size: 9.9pt, weight: "bold", fill: THEME.navy)[#en-term]
       #text(fill: THEME.divider, " / ")
       #text(font: THEME.font-sans, weight: "bold", fill: THEME.ink)[#cn-term]
@@ -443,12 +464,12 @@
       width: 100%,
       breakable: false,
       above: 0pt,
-      below: 4pt,
-      inset: (bottom: 2.5pt),
+      below: 9pt,
+      inset: (bottom: 5.5pt),
       stroke: (bottom: (paint: THEME.glossary-border, thickness: 0.5pt, dash: "dotted")),
     )[
       #set text(font: THEME.font-cn, size: 9.5pt, fill: THEME.ink-sub)
-      #set par(leading: 0.62em)
+      #set par(leading: 1.10em)
       #body
     ]
   ]
