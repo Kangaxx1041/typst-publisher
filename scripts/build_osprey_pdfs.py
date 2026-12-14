@@ -2,6 +2,7 @@
 """
 Osprey 拆书库 · Google Doc → Typst (v2.9.5-Parity) → PDF 自动巡检与发布引擎
 =============================================================================
+仅面向 01_单册卡片 生成平板阅读版 PDF（跳过 03_逐章覆盖矩阵）。
 三道硬门禁（全通才原子上传至 Drive 的 04_阅读版PDF）：
   Gate 1 (AST 结构)：零表格、零裸 Markdown、中英结构对称
   Gate 2 (Typst编译)：四字体实检注入、--ignore-system-fonts、零报错零字体回退告警
@@ -21,7 +22,7 @@ import requests
 from pypdf import PdfReader
 
 # 未来微调 Typst 平板参数时，递增此版本号即可自动全库重编
-TEMPLATE_VERSION = "v2.9.5-parity-r1"
+TEMPLATE_VERSION = "v2.9.5-parity-r3"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_PATH = ROOT_DIR / "templates" / "osprey_v295.typ"
@@ -154,13 +155,11 @@ def extract_paragraphs(api_doc: dict) -> Tuple[List[dict], int]:
                 italics.append(it)
 
         raw = "".join(chars)
-        # 去除段尾换行并同步截断属性掩码
         while raw.endswith("\n") or raw.endswith("\r"):
             raw = raw[:-1]
             bolds.pop()
             italics.pop()
 
-        # 去除首尾空白并同步切片属性掩码
         left = 0
         right = len(raw)
         while left < right and raw[left].isspace():
@@ -186,7 +185,6 @@ def extract_paragraphs(api_doc: dict) -> Tuple[List[dict], int]:
 
 def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int) -> Tuple[bool, List[str]]:
     issues: List[str] = []
-    is_matrix = "逐章覆盖与留白矩阵" in doc_title
 
     total_chars = sum(len(re.sub(r"\s+", "", p["text"])) for p in paragraphs)
     if total_chars < 200:
@@ -246,21 +244,17 @@ def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int
             else:
                 cn_bluf += 1
 
-    if is_matrix:
-        if not (title_count >= 1 and cn_fact == 3 and cn_bluf >= 1 and cn_h1 >= 3):
-            issues.append(f"矩阵缺项(Title={title_count},Fact={cn_fact},BLUF={cn_bluf},H1={cn_h1})")
-    else:
-        if not (
-            title_count == 2
-            and cn_fact == 3 and en_fact == 3
-            and cn_bluf == 1 and en_bluf == 1
-            and cn_h1 == en_h1
-            and cn_box == en_box
-        ):
-            issues.append(
-                f"中英结构不对称(Title={title_count},Fact={cn_fact}/{en_fact},"
-                f"BLUF={cn_bluf}/{en_bluf},H1={cn_h1}/{en_h1},WarmBox={cn_box}/{en_box})"
-            )
+    if not (
+        title_count == 2
+        and cn_fact == 3 and en_fact == 3
+        and cn_bluf == 1 and en_bluf == 1
+        and cn_h1 == en_h1
+        and cn_box == en_box
+    ):
+        issues.append(
+            f"中英结构不对称(Title={title_count},Fact={cn_fact}/{en_fact},"
+            f"BLUF={cn_bluf}/{en_bluf},H1={cn_h1}/{en_h1},WarmBox={cn_box}/{en_box})"
+        )
 
     return len(issues) == 0, issues
 
@@ -285,7 +279,6 @@ TYPST_ESCAPE_MAP = str.maketrans({
 
 
 def escape_typst(s: str) -> str:
-    # 将段落内软回车转成 #linebreak()，避免破坏单行调用块
     if "\n" in s or "\v" in s:
         parts = re.split(r"[\n\v]", s)
         return "#linebreak()".join(escape_typst(p) for p in parts)
@@ -336,7 +329,6 @@ def render_inline_typst(
     in_cross_era: bool = False,
     keep_styles: bool = True,
 ) -> str:
-    # 收集行内语义令牌（按优先级去重，绝不重叠）
     tokens: List[Tuple[int, int, str]] = []
     occupied = [False] * len(text)
 
@@ -372,7 +364,6 @@ def render_inline_typst(
         lambda g: f"#kw-navy[{escape_typst(g)}]",
     )
 
-    # 英文 04 跨时代线索条目冒号前海军蓝加粗
     if lang == "en" and in_cross_era and is_list:
         colon_idx = text.find(":")
         if colon_idx > 0 and not any(occupied[0 : colon_idx + 1]):
@@ -380,7 +371,6 @@ def render_inline_typst(
                 occupied[idx] = True
             tokens.append((0, colon_idx + 1, f"#kw-navy[{escape_typst(text[:colon_idx + 1])}]"))
 
-    # 页码锚点统一 8.2pt 浅灰
     add_regex(
         r"\(\s*pp?\.\s*\d+(?:[–\-]\d+)?(?:\s*,\s*\d+(?:[–\-]\d+)?)*\s*\)",
         lambda g: f'#cite-page(lang: "{lang}")[{escape_typst(g)}]',
@@ -460,6 +450,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
     edition_open: Optional[str] = None
     in_glossary = False
     in_cross_era = False
+    prev_was_h1 = False
 
     def switch_edition(new_lang: str):
         nonlocal edition_open
@@ -478,11 +469,11 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
         t = p["text"]
         is_list = p["is_list"]
 
-        # 1. 文档主标题（触发中文版 / 英文版切换）
         if not is_list and is_book_title(t):
             title_count += 1
             in_glossary = False
             in_cross_era = False
+            prev_was_h1 = False
             lang = "en" if (title_count >= 2 and not CJK_RE.search(t)) else "zh"
             switch_edition(lang)
             rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
@@ -495,10 +486,10 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
             in_glossary = False
             switch_edition("en")
 
-        # 2. 双语军语速查独立页
         if not is_list and GLOSSARY_HEAD_RE.match(t):
             in_glossary = True
             in_cross_era = False
+            prev_was_h1 = False
             lang = "zh"
             if edition_open is not None:
                 lines.append("]")
@@ -513,6 +504,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
             continue
 
         if in_glossary:
+            prev_was_h1 = False
             if not is_list and GLOSSARY_GROUP_RE.match(t):
                 sep_idx = t.find("｜") if "｜" in t else t.find("|")
                 if sep_idx >= 0:
@@ -529,8 +521,8 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
         if edition_open is None:
             switch_edition(lang)
 
-        # 3. 事实头栏（合并连续 1–3 行 Fact-Header）
         if not is_list and (FACT1_RE.match(t) or FACT2_RE.match(t) or FACT3_RE.match(t)):
+            prev_was_h1 = False
             fact_args = []
             while i < n and (not paragraphs[i]["is_list"]) and (
                 FACT1_RE.match(paragraphs[i]["text"])
@@ -546,15 +538,15 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
             lines.append(f'  #fact-box(lang: "{lang}", ' + ", ".join(fact_args) + ")")
             continue
 
-        # 4. 核心认知锚点 BLUF 框
         if not is_list and BLUF_RE.match(t):
+            prev_was_h1 = False
             rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
             lines.append(f'  #bluf-box(lang: "{lang}")[{rendered}]')
             i += 1
             continue
 
-        # 5. 暖灰双盒（关键装备快览 / 视觉与图版坐标）
         if not is_list and TECH_TITLE_RE.match(t):
+            prev_was_h1 = False
             box_title = escape_typst(t)
             box_items = []
             i += 1
@@ -575,30 +567,31 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
             lines.append(f'  #tech-box(lang: "{lang}", [{box_title}], next-is-tech: {flag}{items_joined})')
             continue
 
-        # 6. H1 大节标题
         if not is_list and H1_RE.match(t):
             in_cross_era = bool(CROSS_ERA_RE.search(t))
             ce_flag = "true" if in_cross_era else "false"
             rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
             lines.append(f'  #sec-h1(lang: "{lang}", cross-era: {ce_flag})[{rendered}]')
+            prev_was_h1 = True
             i += 1
             continue
 
-        # 7. H2 阶段 / 阵营小节标题
         if not is_list and (H2_RE.match(t) or p["named_style"] == "HEADING_2"):
+            after_flag = "true" if prev_was_h1 else "false"
+            prev_was_h1 = False
             rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, is_h2=True, keep_styles=False)
-            lines.append(f'  #sec-h2(lang: "{lang}")[{rendered}]')
+            lines.append(f'  #sec-h2(lang: "{lang}", after-h1: {after_flag})[{rendered}]')
             i += 1
             continue
 
-        # 8. 胜负手呼出框
         if OUTCOME_RE.search(t):
+            prev_was_h1 = False
             rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
             lines.append(f'  #outcome-box(lang: "{lang}")[{rendered}]')
             i += 1
             continue
 
-        # 9. 普通列表项与正文段
+        prev_was_h1 = False
         if is_list:
             ce_flag = "true" if in_cross_era else "false"
             rendered = render_inline_typst(
@@ -636,7 +629,6 @@ def run_gate2_compile(typ_path: Path, pdf_path: Path, fonts: Dict[str, str]) -> 
     if proc.returncode != 0:
         return False, f"退出码 {proc.returncode}: {stderr[:400]}"
     if stderr:
-        # 零字体回退、零编译告警硬门禁
         return False, f"存在编译/字体警告: {stderr[:400]}"
     return True, "0 err / 0 warn"
 
@@ -656,7 +648,6 @@ def run_gate3_pdf_audit(pdf_path: Path) -> Tuple[bool, int, str]:
     for idx, page in enumerate(pages, start=1):
         txt = page.extract_text() or ""
         non_ws = len(re.sub(r"\s+", "", txt))
-        # 扣除页脚 "3 / 14" 约 5 个字符，低于 20 字判为空白页
         if non_ws < 20:
             blank_pages.append(idx)
         if en_page is None and ("Executive Takeaway" in txt or "Time & Theater:" in txt):
@@ -706,8 +697,13 @@ def main():
     for d in docs:
         doc_id = d["docId"]
         name = d["name"]
+        folder_name = d.get("folderName", "")
         mod_ms = int(d["lastUpdatedMs"])
         ready = bool(d.get("readyForTypst"))
+
+        # 阅读版 PDF 仅保留 01_单册卡片，跳过覆盖矩阵
+        if folder_name != "01_单册卡片" or "逐章覆盖与留白矩阵" in name:
+            continue
 
         if target_doc_id and doc_id != target_doc_id:
             continue
@@ -785,7 +781,6 @@ def main():
             summary_rows.append(f"| {name} | ❌ 异常 | - | - | {str(exc)[:120]} |")
             failed += 1
 
-    # 写入 GitHub Actions 可视化巡检报告
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:
         with open(summary_file, "a", encoding="utf-8") as sf:
