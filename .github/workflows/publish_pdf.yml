@@ -15,9 +15,9 @@ on:
   # 2. 接收 Apps Script v2.9.5-LTS 写完后的秒级 Webhook 唤醒
   repository_dispatch:
     types: [osprey_doc_ready]
-  # 3. 兜底定时巡检（每 30 分钟增量扫一次，无改动约 15 秒极速结束）
+  # 3. 兜底定时巡检（每天凌晨增量扫一次，月耗约 30 分钟）
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "0 20 * * *"
 
 concurrency:
   group: osprey-typst-publish
