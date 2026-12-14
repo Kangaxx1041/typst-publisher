@@ -1,14 +1,20 @@
 // =========================================================================
-// Osprey 拆书库 · Typst 基准模板 (v2.9.5-Parity)
+// Osprey 拆书库 · Typst 基准模板 (v2.9.5-Parity Hardened)
 // 1:1 忠实复刻 GAS v2.9.5 视觉基线 + 居中「3 / 14」页脚
-// 字体由编译器启动时按白名单实检注入，杜绝任何字体回退告警
+// 已内置四字体静默回退链，杜绝中英混排或特殊箭头触发字体警告
 // =========================================================================
 
+#let _f-cn = sys.inputs.at("font_cn", default: "Noto Serif CJK SC")
+#let _f-en = sys.inputs.at("font_en", default: "Newsreader")
+#let _f-sans = sys.inputs.at("font_sans", default: "Noto Sans CJK SC")
+#let _f-sans-en = sys.inputs.at("font_sans_en", default: "Inter")
+
 #let THEME = (
-  font-cn: sys.inputs.at("font_cn", default: "Noto Serif CJK SC"),
-  font-en: sys.inputs.at("font_en", default: "Newsreader"),
-  font-sans: sys.inputs.at("font_sans", default: "Noto Sans CJK SC"),
-  font-sans-en: sys.inputs.at("font_sans_en", default: "Inter"),
+  // 字体回退链：主字体缺字时按顺序在 4 款白名单静态字体内静默回退
+  font-cn: (_f-cn, _f-sans, _f-en, _f-sans-en),
+  font-en: (_f-en, _f-sans-en, _f-cn, _f-sans),
+  font-sans: (_f-sans, _f-sans-en, _f-cn),
+  font-sans-en: (_f-sans-en, _f-sans, _f-en, _f-cn),
 
   // 纸张与边距（未来平板微调主入口）
   page-fill: white,
@@ -350,8 +356,8 @@
 
 #let kw-navy(body) = text(fill: THEME.navy, weight: "bold")[#body]
 #let kw-priority(body) = text(font: THEME.font-sans, fill: THEME.navy-soft, weight: "bold")[#body]
-#let sep-bar() = text(fill: THEME.divider, weight: "regular")[ | ]
-#let en-arrow() = text(font: THEME.font-sans-en)[→]
+#let sep-bar() = text(fill: THEME.divider, weight: "regular", " | ")
+#let en-arrow() = text(font: THEME.font-sans-en, "→")
 
 #let outcome-tag(lang: "zh", label) = text(
   font: if lang == "en" { THEME.font-sans-en } else { THEME.font-sans },
@@ -402,8 +408,8 @@
       inset: (left: THEME.box-pad-l, right: THEME.box-pad-r, y: 3.5pt),
     )[
       #text(font: THEME.font-sans, size: 9.5pt, weight: "bold", fill: THEME.navy)[#cn-title]
-      #if en-title != "" [
-        #text(font: THEME.font-sans, size: 9.5pt, fill: THEME.divider)[ ｜ ]
+      #if en-title != [] and en-title != "" [
+        #text(font: THEME.font-sans, size: 9.5pt, fill: THEME.divider, " ｜ ")
         #text(font: THEME.font-en, size: 9.5pt, style: "italic", fill: THEME.navy-soft)[#en-title]
       ]
     ]
