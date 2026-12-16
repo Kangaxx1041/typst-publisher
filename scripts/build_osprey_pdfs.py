@@ -583,7 +583,7 @@ def parse_tufte_masthead_and_anchor(
     bench_items = [b.strip().lstrip("•·- ") for b in re.split(r"\s+·\s+|\n+", bench_raw) if b.strip()]
     if not bench_items:
         bench_items = [bench_raw]
-    bench_tuple = ",\n".join(f"    [• {escape_typst_markup(it)}]," for it in bench_items)
+    bench_tuple = "\n".join(f"    [• {escape_typst_markup(it)}]," for it in bench_items)
 
     bluf_colon = bluf_text.find("：") if "：" in bluf_text else bluf_text.find(":")
     if bluf_colon >= 0:
