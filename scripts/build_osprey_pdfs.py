@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """
-Osprey 拆书库 · Google Doc → Typst (v2.9.5-Parity) → PDF 自动巡检与发布引擎
+Osprey 拆书库 · Google Doc → Typst (双皮肤引擎) → PDF 自动巡检与发布引擎
 =============================================================================
 仅面向 01_单册卡片 生成平板阅读版 PDF（跳过 03_逐章覆盖矩阵）。
+支持双皮肤自动路由（零历史回归）：
+  - 塔夫特镜像对开主力皮肤 (`v3.0-tufte-spread-r1` → `templates/osprey_tufte_spread.typ`)：
+    自动识别含 `[边注｜...]` 协议或 `05`/`06` 章节的新版拆书卡片，渲染为无封面镜像双页
+    （奇左偶右 · 9mm 中缝 · 110mm 主文 / 75mm 外栏 · 一数一落点 · 2-Pass 必收敛）。
+  - 麦肯锡智库风历史兼容皮肤 (`v2.9.5-parity-r3` → `templates/osprey_v295.typ`)：
+    自动识别存量旧版单栏卡片并保持缓存命中，无需返工历史归档。
+
 三道硬门禁（全通才原子上传至 Drive 的 04_阅读版PDF）：
-  Gate 1 (AST 结构)：零表格、零裸 Markdown、中英结构对称
+  Gate 1 (AST 结构)：零表格、零裸 Markdown、中英结构对称、边注协议合法性校验
   Gate 2 (Typst编译)：四字体实检注入、--ignore-system-fonts、零报错零字体回退告警
   Gate 3 (PDF 体检)：零空白页、中/英/军语页码锚点定位、尾页稀疏孤行预警
 """
@@ -21,17 +28,20 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from pypdf import PdfReader
 
-# 未来微调 Typst 平板参数时，递增此版本号即可自动全库重编
-TEMPLATE_VERSION = "v2.9.5-parity-r3"
+# 双皮肤模板版本号（微调对应 .typ 模板参数时，递增对应版本号即可自动增量重编）
+TEMPLATE_VERSION_TUFTE = "v3.0-tufte-spread-r1"
+TEMPLATE_VERSION_LEGACY = "v2.9.5-parity-r3"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-TEMPLATE_PATH = ROOT_DIR / "templates" / "osprey_v295.typ"
+TUFTE_TEMPLATE_PATH = ROOT_DIR / "templates" / "osprey_tufte_spread.typ"
+LEGACY_TEMPLATE_PATH = ROOT_DIR / "templates" / "osprey_v295.typ"
 FONTS_DIR = ROOT_DIR / "fonts"
 BUILD_DIR = ROOT_DIR / "build"
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 RAW_MD_RE = re.compile(r"\*\*|^#{1,6}\s|\\newpage|\|\s*---+\s*\|")
 H1_RE = re.compile(r"^(?:0[1-9]\s|第[一二三四五]步|Step\s*[1-5])", re.I)
+SEC_NUM_RE = re.compile(r"^(0[1-9])\s+(.+)$")
 CROSS_ERA_RE = re.compile(r"(?:^04\s|跨时代|Cross-Era|Comparative Cues|Editorial Synthesis)", re.I)
 H2_RE = re.compile(
     r"^(?:回合\s*\d+|阶段\s*\d+|第\s*\d+\s*节|切片\s*\d+|[①②③④]|"
@@ -39,12 +49,20 @@ H2_RE = re.compile(
     re.I,
 )
 FACT1_RE = re.compile(r"^(?:书目[：:]|Source\s*:)")
-FACT2_RE = re.compile(r"^(?:时空[：:]|Time & Theater\s*:)")
+FACT2_RE = re.compile(r"^(?:时空[：:]|Time & Theater\s*:|Theater\s*:)")
 FACT3_RE = re.compile(r"^(?:核心量化基准[：:]|Key Benchmarks\s*:)")
 BLUF_RE = re.compile(r"^(?:核心认知锚点|Executive Takeaway)")
-OUTCOME_RE = re.compile(r"[↳→]\s*(?:(?:本回合)?胜负手|(?:Round|Phase)\s+Outcome)")
+OUTCOME_RE = re.compile(r"^[↳→▸]?\s*(?:(?:本回合|阶段)?胜负手|(?:Round|Phase)\s+Outcome)[：:]?", re.I)
 TECH_TITLE_RE = re.compile(
     r"^[【\[]?(?:关键装备|硬数据快览|视觉与图版坐标|Technical Quick-Reference|Visual & Plate Anchors)",
+    re.I,
+)
+SIDENOTE_RE = re.compile(
+    r"^[>＞]?\s*[\[【]\s*(?:边注|Sidenote|Marginalia|图版辅文)\s*[｜\|]\s*([^\]】]+?)[\]】]\s*(.*)$",
+    re.I,
+)
+SPEC_GROUP_RE = re.compile(
+    r"^[>＞]?\s*(?:[\[【]\s*(?:硬数据|规格|Spec)\s*[｜\|]\s*)?([^（\(\[【\]】]+?)(?:\s*[（\(]([^）\)]+)[）\)])?[\]】]?\s*[：:]\s*(.*)$",
     re.I,
 )
 GLOSSARY_HEAD_RE = re.compile(
@@ -54,7 +72,7 @@ GLOSSARY_HEAD_RE = re.compile(
 GLOSSARY_GROUP_RE = re.compile(r"^[A-D][\.\、]\s+")
 GLOSSARY_SUB_RE = re.compile(r"^按[「“]")
 BOOK_TITLE_EXCL_RE = re.compile(
-    r"^\[(?:RED|BLUE|Technical Quick-Reference|Visual & Plate Anchors)\b[^\]]*\]",
+    r"^\[(?:RED|BLUE|Technical Quick-Reference|Visual & Plate Anchors|边注|Sidenote|Marginalia|图版辅文|硬数据|Spec)\b[^\]]*\]",
     re.I,
 )
 BOOK_TITLE_RE = re.compile(r"^\[[^\]]+\]\s*\S")
@@ -62,6 +80,25 @@ BOOK_TITLE_RE = re.compile(r"^\[[^\]]+\]\s*\S")
 
 def is_book_title(text: str) -> bool:
     return (not BOOK_TITLE_EXCL_RE.match(text)) and bool(BOOK_TITLE_RE.match(text))
+
+
+# ==================== 协议自动嗅探（Tufte vs Legacy McKinsey） ====================
+
+def detect_protocol(paragraphs: List[dict]) -> str:
+    """自动识别文档属于新版 Tufte 边注协议还是存量 Legacy McKinsey 协议。"""
+    force_mode = os.environ.get("FORCE_PROTOCOL", "").strip().lower()
+    if force_mode in ("tufte", "legacy"):
+        return force_mode
+
+    for p in paragraphs:
+        if p["is_list"]:
+            continue
+        t = p["text"]
+        if SIDENOTE_RE.match(t):
+            return "tufte"
+        if re.match(r"^0[56]\s+", t):
+            return "tufte"
+    return "legacy"
 
 
 # ==================== GAS Bridge 通信 ====================
@@ -114,14 +151,17 @@ def resolve_installed_fonts() -> Dict[str, str]:
     resolved = {
         "font_cn": pick(["Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC"], "Noto Serif"),
         "font_sans": pick(["Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC"], "Noto Sans"),
-        "font_en": pick(["Newsreader", "Newsreader 14pt", "Newsreader 16pt", "Newsreader 24pt"], "Newsreader"),
+        "font_en": pick(
+            ["EB Garamond", "Newsreader", "Newsreader 14pt", "Newsreader 16pt", "Newsreader 24pt"],
+            "Newsreader",
+        ),
         "font_sans_en": pick(["Inter", "Inter 18pt", "Inter 24pt"], "Inter"),
     }
     print("🔤 已锁定四款白名单字体：", json.dumps(resolved, ensure_ascii=False))
     return resolved
 
 
-# ==================== Docs JSON 解析与 Gate 1 体检 ====================
+# ==================== Docs JSON 解析 ====================
 
 def extract_paragraphs(api_doc: dict) -> Tuple[List[dict], int]:
     body = (api_doc.get("body") or {}).get("content") or []
@@ -183,7 +223,11 @@ def extract_paragraphs(api_doc: dict) -> Tuple[List[dict], int]:
     return paragraphs, table_count
 
 
-def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int) -> Tuple[bool, List[str]]:
+# ==================== Gate 1 AST 体检（双协议分流） ====================
+
+def run_gate1_ast_audit(
+    doc_title: str, paragraphs: List[dict], table_count: int, protocol: str
+) -> Tuple[bool, List[str]]:
     issues: List[str] = []
 
     total_chars = sum(len(re.sub(r"\s+", "", p["text"])) for p in paragraphs)
@@ -205,6 +249,7 @@ def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int
     cn_fact = en_fact = 0
     cn_bluf = en_bluf = 0
     cn_box = en_box = 0
+    sidenote_count = 0
 
     for p in paragraphs:
         t = p["text"]
@@ -222,6 +267,9 @@ def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int
             is_en = False
             continue
         if in_glossary:
+            continue
+        if not is_list and SIDENOTE_RE.match(t):
+            sidenote_count += 1
             continue
         if not is_list and TECH_TITLE_RE.match(t):
             if is_en:
@@ -244,22 +292,37 @@ def run_gate1_ast_audit(doc_title: str, paragraphs: List[dict], table_count: int
             else:
                 cn_bluf += 1
 
-    if not (
-        title_count == 2
-        and cn_fact == 3 and en_fact == 3
-        and cn_bluf == 1 and en_bluf == 1
-        and cn_h1 == en_h1
-        and cn_box == en_box
-    ):
-        issues.append(
-            f"中英结构不对称(Title={title_count},Fact={cn_fact}/{en_fact},"
-            f"BLUF={cn_bluf}/{en_bluf},H1={cn_h1}/{en_h1},WarmBox={cn_box}/{en_box})"
-        )
+    if protocol == "tufte":
+        if not (
+            title_count == 2
+            and cn_fact == 3 and en_fact == 3
+            and cn_bluf == 1 and en_bluf == 1
+            and cn_h1 == en_h1
+            and cn_h1 >= 4
+        ):
+            issues.append(
+                f"Tufte中英结构不对称(Title={title_count},Fact={cn_fact}/{en_fact},"
+                f"BLUF={cn_bluf}/{en_bluf},H1={cn_h1}/{en_h1})"
+            )
+        if sidenote_count == 0:
+            issues.append("Tufte协议缺少[边注｜...]块")
+    else:
+        if not (
+            title_count == 2
+            and cn_fact == 3 and en_fact == 3
+            and cn_bluf == 1 and en_bluf == 1
+            and cn_h1 == en_h1
+            and cn_box == en_box
+        ):
+            issues.append(
+                f"中英结构不对称(Title={title_count},Fact={cn_fact}/{en_fact},"
+                f"BLUF={cn_bluf}/{en_bluf},H1={cn_h1}/{en_h1},WarmBox={cn_box}/{en_box})"
+            )
 
     return len(issues) == 0, issues
 
 
-# ==================== 安全转义与行内语义渲染 ====================
+# ==================== 安全转义与文本切分工具 ====================
 
 TYPST_ESCAPE_MAP = str.maketrans({
     "\\": "\\\\",
@@ -288,7 +351,34 @@ def escape_typst(s: str) -> str:
     return out
 
 
-def render_plain_slice(text: str, bold: List[bool], italic: List[bool], s: int, e: int, keep_styles: bool = True) -> str:
+def split_top_level(s: str, seps: Tuple[str, ...] = ("；", ";")) -> List[str]:
+    """按分号切分条目，但忽略全角/半角括号内的分号（避免误切页码或复合参数）。"""
+    parts: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    for ch in s:
+        if ch in ("(", "（", "[", "【"):
+            depth += 1
+            buf.append(ch)
+        elif ch in (")", "）", "]", "】"):
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth == 0 and ch in seps:
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def render_plain_slice(
+    text: str, bold: List[bool], italic: List[bool], s: int, e: int, keep_styles: bool = True
+) -> str:
     if s >= e:
         return ""
     if not keep_styles:
@@ -318,7 +408,590 @@ def render_plain_slice(text: str, bold: List[bool], italic: List[bool], s: int, 
     return "".join(out)
 
 
-def render_inline_typst(
+# ==================== 塔夫特（Tufte Mirrored Spread）AST → Typst 转译器 ====================
+
+def render_tufte_inline(
+    text: str,
+    bold: List[bool],
+    italic: List[bool],
+    lang: str,
+    keep_styles: bool = True,
+    allow_leading_tag: bool = True,
+) -> str:
+    """将普通段落文本渲染为 Tufte 模板内联标记（支持行首红蓝标签与加粗/斜体）。"""
+    tokens: List[Tuple[int, int, str]] = []
+    occupied = [False] * len(text)
+
+    if allow_leading_tag:
+        if lang == "zh":
+            m_red = re.match(r"^【(红方[^】]*)】\s*", text)
+            m_blue = re.match(r"^【(蓝方[^】]*)】\s*", text)
+            if m_red:
+                for idx in range(m_red.start(), m_red.end()):
+                    occupied[idx] = True
+                tokens.append((m_red.start(), m_red.end(), f'#red-tag("{escape_typst(m_red.group(1))}")'))
+            elif m_blue:
+                for idx in range(m_blue.start(), m_blue.end()):
+                    occupied[idx] = True
+                tokens.append((m_blue.start(), m_blue.end(), f'#blue-tag("{escape_typst(m_blue.group(1))}")'))
+        else:
+            m_red = re.match(r"^\[(RED[^\]]*)\]\s*", text, re.I)
+            m_blue = re.match(r"^\[(BLUE[^\]]*)\]\s*", text, re.I)
+            if m_red:
+                for idx in range(m_red.start(), m_red.end()):
+                    occupied[idx] = True
+                tokens.append((m_red.start(), m_red.end(), f'#red-tag("{escape_typst(m_red.group(1))}")'))
+            elif m_blue:
+                for idx in range(m_blue.start(), m_blue.end()):
+                    occupied[idx] = True
+                tokens.append((m_blue.start(), m_blue.end(), f'#blue-tag("{escape_typst(m_blue.group(1))}")'))
+
+    # 识别句首加粗小标题（如 `核心目标与工程底牌：` / `Objective & Engineering Leverage:`）
+    lead_m = re.match(r"^([^：:\n]{2,36}[：:])\s*", text)
+    if lead_m and not any(occupied[lead_m.start() : lead_m.end()]):
+        for idx in range(lead_m.start(), lead_m.end()):
+            occupied[idx] = True
+        tokens.append((lead_m.start(), lead_m.end(), f"#strong[{escape_typst(lead_m.group(0))}]"))
+
+    tokens.sort(key=lambda x: x[0])
+    parts: List[str] = []
+    pos = 0
+    for s, e, snippet in tokens:
+        if s > pos:
+            parts.append(render_plain_slice(text, bold, italic, pos, s, keep_styles=keep_styles))
+        parts.append(snippet)
+        pos = e
+    if pos < len(text):
+        parts.append(render_plain_slice(text, bold, italic, pos, len(text), keep_styles=keep_styles))
+    return "".join(parts)
+
+
+def parse_tufte_masthead_and_anchor(
+    title_text: str, fact1: str, fact2: str, fact3: str, bluf_text: str, lang: str
+) -> Tuple[str, str]:
+    """将题头 + 3 行事实 + 核心认知锚点编译为 #masthead(...) 与 #core-anchor(...)。"""
+    # 1) 解析 [Series-Num]
+    series_m = re.match(r"^\[([^\]]+)\]\s*(.+)$", title_text)
+    series_raw = series_m.group(1).strip() if series_m else "OSPREY"
+    rest_title = series_m.group(2).strip() if series_m else title_text
+    series_upper = f"OSPREY {series_raw.upper().replace('-', ' ')}"
+
+    sep_idx = rest_title.find("｜") if "｜" in rest_title else rest_title.find("|")
+    if sep_idx >= 0:
+        left_book_en = rest_title[:sep_idx].strip()
+        right_topic = rest_title[sep_idx + 1 :].strip()
+    else:
+        left_book_en = ""
+        right_topic = rest_title
+
+    colon_idx = right_topic.find("：") if "：" in right_topic else right_topic.find(":")
+    if colon_idx >= 0:
+        main_title = right_topic[:colon_idx].strip()
+        sub_part = right_topic[colon_idx + 1 :].strip()
+    else:
+        main_title = right_topic
+        sub_part = ""
+
+    # 2) 解析 Fact1（书目 / 路由 / 母题）
+    f1_segs = [s.strip() for s in re.split(r"\s*[｜\|]\s*", fact1) if s.strip()]
+    route_str = ""
+    meta1_segs = []
+    for seg in f1_segs:
+        if re.match(r"^(?:路由|Archetype)[：:]", seg, re.I):
+            route_str = re.sub(r"^(?:路由|Archetype)[：:]\s*", "", seg, flags=re.I).strip()
+        else:
+            meta1_segs.append(seg)
+
+    p_grade_m = re.search(r"\bP[123]\b[^）\)\|]*", fact1)
+    p_grade = p_grade_m.group(0).strip() if p_grade_m else ""
+
+    if lang == "zh":
+        kicker_parts = [series_upper]
+        if route_str:
+            kicker_parts.append(route_str)
+        if p_grade:
+            kicker_parts.append(p_grade)
+        kicker = "  ·  ".join(kicker_parts)
+        subtitle_arg = f'"{escape_typst(sub_part)}"' if sub_part else "none"
+        en_sub_arg = f'"{escape_typst(left_book_en)}"' if left_book_en else "none"
+    else:
+        kicker_parts = ["ENGLISH EDITION", series_upper]
+        if route_str:
+            kicker_parts.append(route_str.upper())
+        kicker = "  ·  ".join(kicker_parts)
+        subtitle_arg = "none"
+        en_sub_arg = f'"{escape_typst(sub_part)}"' if sub_part else (
+            f'"{escape_typst(left_book_en)}"' if left_book_en else "none"
+        )
+
+    def render_meta_line(raw_line: str) -> str:
+        segs = [s.strip() for s in re.split(r"\s*[｜\|]\s*", raw_line) if s.strip()]
+        rendered_segs = []
+        for seg in segs:
+            cm = re.match(r"^([^：:]+[：:])\s*(.*)$", seg)
+            if cm:
+                rendered_segs.append(f"#strong[{escape_typst(cm.group(1))}]{escape_typst(cm.group(2))}")
+            else:
+                rendered_segs.append(escape_typst(seg))
+        joiner = " ｜ " if lang == "zh" else " | "
+        return joiner.join(rendered_segs)
+
+    meta1_typ = render_meta_line(" ｜ ".join(meta1_segs)) if meta1_segs else render_meta_line(fact1)
+    meta2_typ = render_meta_line(fact2)
+
+    masthead_call = (
+        f'#masthead(\n'
+        f'  "{escape_typst(kicker)}",\n'
+        f'  "{escape_typst(main_title)}",\n'
+        f'  {subtitle_arg},\n'
+        f'  {en_sub_arg},\n'
+        f'  [{meta1_typ}],\n'
+        f'  [{meta2_typ}],\n'
+        f')'
+    )
+
+    # 3) 解析 Fact3（核心量化基准） + BLUF（核心认知锚点）
+    bench_raw = re.sub(r"^(?:核心量化基准[：:]|Key Benchmarks\s*:)\s*", "", fact3, flags=re.I).strip()
+    bench_items = [b.strip().lstrip("•·- ") for b in re.split(r"\s+·\s+|\n+", bench_raw) if b.strip()]
+    if not bench_items:
+        bench_items = [bench_raw]
+    bench_tuple = ",\n".join(f"    [• {escape_typst(it)}]," for it in bench_items)
+
+    bluf_colon = bluf_text.find("：") if "：" in bluf_text else bluf_text.find(":")
+    if bluf_colon >= 0:
+        anchor_title = bluf_text[:bluf_colon].strip()
+        anchor_body = bluf_text[bluf_colon + 1 :].strip()
+    else:
+        anchor_title = "核心认知锚点" if lang == "zh" else "Executive Takeaway"
+        anchor_body = bluf_text
+
+    bench_heading = "核心量化基准" if lang == "zh" else "Key Benchmarks"
+    anchor_call = (
+        f'#core-anchor(\n'
+        f'  "{bench_heading}",\n'
+        f'  (\n{bench_tuple}\n  ),\n'
+        f'  [{escape_typst(anchor_title)}],\n'
+        f'  [{escape_typst(anchor_body)}],\n'
+        f')'
+    )
+
+    return masthead_call, anchor_call
+
+
+def collect_sidenote_items(paragraphs: List[dict], start_idx: int) -> Tuple[str, List[str], int]:
+    """解析 `[边注｜标题] 内容` 及其紧随的列表项，返回 (标题, 条目列表, 下一个索引)。"""
+    m = SIDENOTE_RE.match(paragraphs[start_idx]["text"])
+    assert m is not None
+    m_title = m.group(1).strip()
+    inline_rest = m.group(2).strip()
+
+    raw_items: List[str] = []
+    if inline_rest:
+        for line in inline_rest.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            sub_parts = split_top_level(line, seps=("；", ";"))
+            raw_items.extend(sub_parts)
+
+    idx = start_idx + 1
+    while idx < len(paragraphs) and paragraphs[idx]["is_list"]:
+        raw_items.append(paragraphs[idx]["text"].strip())
+        idx += 1
+
+    # 统一条目格式：多条或以符号开头时规范为 `• ...`
+    formatted: List[str] = []
+    add_bullet = len(raw_items) > 1 or any(it.startswith(("•", "·", "-")) for it in raw_items)
+    for it in raw_items:
+        clean = re.sub(r"^[•·\-]\s*", "", it).strip()
+        if not clean:
+            continue
+        if add_bullet:
+            formatted.append(f"• {escape_typst(clean)}")
+        else:
+            formatted.append(escape_typst(clean))
+
+    return m_title, formatted, idx
+
+
+def format_margin_arg(items: List[str]) -> str:
+    if not items:
+        return "[]"
+    if len(items) == 1:
+        return f"[{items[0]}]"
+    inner = "\n".join(f"    [{it}]," for it in items)
+    return f"(\n{inner}\n  )"
+
+
+def parse_outcome_call(text: str, lang: str, in_tail: bool = False) -> str:
+    m = OUTCOME_RE.match(text)
+    if m:
+        raw_lbl = m.group(0).lstrip("↳→▸ ").rstrip("：:").strip()
+        body = text[m.end() :].strip()
+    else:
+        raw_lbl = "胜负手" if lang == "zh" else "Phase Outcome"
+        body = text
+    tail_opts = ", above: 0pt, below: 0pt" if in_tail else ""
+    return f'outcome("{escape_typst(raw_lbl)}"{tail_opts})[{escape_typst(body)}]'
+
+
+def transpile_to_tufte_typst(paragraphs: List[dict], template_rel_import: str) -> str:
+    """将遵循 Tufte 协议的 Google Doc 段落流编译为确定性 2-Pass Typst 源码。"""
+    lines: List[str] = [
+        f'#import "{template_rel_import}": *',
+        "#show: osprey-tufte-doc",
+        "",
+    ]
+
+    title_count = 0
+    lang = "zh"
+    edition_open: Optional[str] = None
+    in_glossary = False
+    current_sec = ""
+
+    def close_edition():
+        nonlocal edition_open
+        if edition_open is not None:
+            lines.append("]")
+            lines.append("")
+            edition_open = None
+
+    def open_edition(kind: str):
+        nonlocal edition_open
+        if edition_open == kind:
+            return
+        close_edition()
+        if kind == "zh":
+            lines.append("#zh-edition[")
+        elif kind == "en":
+            lines.append("#en-edition[")
+        elif kind == "glossary":
+            lines.append("#glossary-edition[")
+        edition_open = kind
+
+    i = 0
+    n = len(paragraphs)
+    while i < n:
+        p = paragraphs[i]
+        t = p["text"]
+        is_list = p["is_list"]
+
+        # 1) 书名标题（开启中文版或英文版）
+        if not is_list and is_book_title(t):
+            title_count += 1
+            in_glossary = False
+            current_sec = ""
+            lang = "en" if (title_count >= 2 and not CJK_RE.search(t)) else "zh"
+            open_edition(lang)
+
+            # 向后收集 3 行事实头 + 1 行核心认知锚点
+            facts: List[str] = []
+            j = i + 1
+            while j < n and (not paragraphs[j]["is_list"]) and (
+                FACT1_RE.match(paragraphs[j]["text"])
+                or FACT2_RE.match(paragraphs[j]["text"])
+                or FACT3_RE.match(paragraphs[j]["text"])
+            ):
+                facts.append(paragraphs[j]["text"])
+                j += 1
+
+            bluf_txt = ""
+            if j < n and (not paragraphs[j]["is_list"]) and BLUF_RE.match(paragraphs[j]["text"]):
+                bluf_txt = paragraphs[j]["text"]
+                j += 1
+
+            f1 = facts[0] if len(facts) > 0 else ""
+            f2 = facts[1] if len(facts) > 1 else ""
+            f3 = facts[2] if len(facts) > 2 else ""
+            mh_typ, ca_typ = parse_tufte_masthead_and_anchor(t, f1, f2, f3, bluf_txt, lang=lang)
+            lines.append(mh_typ)
+            lines.append("")
+            lines.append(ca_typ)
+            lines.append("")
+            i = j
+            continue
+
+        # 2) 独立英文版标记兜底
+        if not is_list and (re.match(r"^English Version", t, re.I) or re.match(r"^Source\s*:", t, re.I)):
+            lang = "en"
+            in_glossary = False
+            open_edition("en")
+
+        # 3) 文末双语军语速查
+        if not is_list and GLOSSARY_HEAD_RE.match(t):
+            in_glossary = True
+            current_sec = "glossary"
+            lang = "zh"
+            open_edition("glossary")
+
+            sep_idx = t.find("｜") if "｜" in t else t.find("|")
+            if sep_idx >= 0:
+                g_cn = t[:sep_idx].strip()
+                g_en = t[sep_idx + 1 :].strip()
+            else:
+                g_cn, g_en = t, "Bilingual Tactical Glossary"
+
+            sub1 = "按「掩体建筑结构 · 船坞与机电设备 · 防空与障碍体系 · 指挥编制与基地治理」四类归纳，精准锚定原书页码。"
+            sub2 = "左页（奇页）词条居左翼、释义居右；右页（偶页）释义居左、词条居右翼，全本维持统一中轴视觉节奏。"
+            if i + 1 < n and (not paragraphs[i + 1]["is_list"]) and GLOSSARY_SUB_RE.match(paragraphs[i + 1]["text"]):
+                sub1 = paragraphs[i + 1]["text"]
+                i += 1
+
+            lines.append(
+                f'#masthead(\n'
+                f'  "REFERENCE APPENDIX  ·  BILINGUAL TACTICAL GLOSSARY",\n'
+                f'  "{escape_typst(g_cn)}",\n'
+                f'  none,\n'
+                f'  "{escape_typst(g_en)} · 词条与页码居外侧辅文栏，精确释义居内侧正文栏",\n'
+                f'  [{escape_typst(sub1)}],\n'
+                f'  [{escape_typst(sub2)}],\n'
+                f')'
+            )
+            lines.append("")
+            i += 1
+            continue
+
+        if in_glossary:
+            if not is_list and GLOSSARY_GROUP_RE.match(t):
+                lines.append(f'#glossary-cat("{escape_typst(t)}")')
+                lines.append("")
+                i += 1
+                continue
+
+            # 军语词条：判断是否为当前分类最后一条（决定 bottom-rule: false）
+            is_last_in_cat = (
+                i + 1 >= n
+                or ((not paragraphs[i + 1]["is_list"]) and bool(GLOSSARY_GROUP_RE.match(paragraphs[i + 1]["text"])))
+            )
+            b_rule_arg = ", bottom-rule: false" if is_last_in_cat else ""
+
+            colon_idx = t.find("：") if "：" in t else t.find(":")
+            if colon_idx > 0:
+                head_raw = t[:colon_idx].strip()
+                desc_raw = t[colon_idx + 1 :].strip()
+                page_m = re.search(r"\s*[\(（]\s*(pp?\.\s*[^\)）]+)\s*[\)）]\s*$", head_raw)
+                page_str = page_m.group(1).strip() if page_m else ""
+                head_no_page = head_raw[: page_m.start()].strip() if page_m else head_raw
+
+                parts = [seg.strip() for seg in head_no_page.split(" / ") if seg.strip()]
+                cn_idx = next((idx for idx, seg in enumerate(parts) if CJK_RE.search(seg)), -1)
+                if cn_idx > 0:
+                    term_title = " / ".join(parts[:cn_idx])
+                    cn_meaning = " / ".join(parts[cn_idx:])
+                else:
+                    term_title = head_no_page
+                    cn_meaning = ""
+
+                sub_pieces = [x for x in (cn_meaning, page_str) if x]
+                sub_line = " · ".join(sub_pieces) if sub_pieces else ""
+                lines.append(
+                    f'#index-row(\n'
+                    f'  "{escape_typst(term_title)}",\n'
+                    f'  [{escape_typst(sub_line)}],\n'
+                    f'  [{escape_typst(desc_raw)}]{b_rule_arg},\n'
+                    f')'
+                )
+            else:
+                lines.append(f'#index-row("", [], [{escape_typst(t)}]{b_rule_arg})')
+            i += 1
+            continue
+
+        if edition_open is None:
+            open_edition(lang)
+
+        # 4) 一级章题（01 .. 06）
+        if not is_list and H1_RE.match(t):
+            m_sec = SEC_NUM_RE.match(t)
+            if m_sec:
+                sec_num, sec_title = m_sec.group(1), m_sec.group(2).strip()
+            else:
+                sec_num, sec_title = "00", t
+            current_sec = sec_num
+            lines.append(f'#sec-heading("{escape_typst(sec_num)}", "{escape_typst(sec_title)}")')
+            lines.append("")
+            i += 1
+            continue
+
+        # 5) Section 05：视觉与图版索引（外栏 10pt 与正文等大）
+        if current_sec == "05":
+            # 支持两种写法：
+            # A) `[边注｜p. 22 重构彩绘｜阶段战局图 · 图例见原书 p. 23] 完整呈现...`
+            # B) `p. 22 重构彩绘｜阶段战局图（图例见原书 p. 23）：完整呈现...`
+            m_sn = SIDENOTE_RE.match(t)
+            if m_sn:
+                raw_head = m_sn.group(1).strip()
+                desc_txt = m_sn.group(2).strip()
+                # 拆分末段 `· 图例见原书 p. 23` 或 `· Key on p. 23`
+                key_m = re.search(r"\s*·\s*((?:图例见|Key\s+on)[^·]+)$", raw_head, re.I)
+                if key_m:
+                    plate_title = raw_head[: key_m.start()].strip()
+                    plate_key = key_m.group(1).strip()
+                else:
+                    plate_title, plate_key = raw_head, ""
+            else:
+                clean_t = re.sub(r"^[•·\-]\s*", "", t).strip()
+                c_idx = clean_t.find("：") if "：" in clean_t else clean_t.find(":")
+                if c_idx > 0:
+                    head_part = clean_t[:c_idx].strip()
+                    desc_txt = clean_t[c_idx + 1 :].strip()
+                else:
+                    head_part, desc_txt = clean_t, ""
+                km = re.search(r"\s*[（\(]([^）\)]+)[）\)]\s*$", head_part)
+                if km:
+                    plate_title = head_part[: km.start()].strip()
+                    plate_key = km.group(1).strip()
+                else:
+                    plate_title, plate_key = head_part, ""
+
+            is_last_05 = (
+                i + 1 >= n
+                or ((not paragraphs[i + 1]["is_list"]) and bool(H1_RE.match(paragraphs[i + 1]["text"])))
+            )
+            b_rule_arg = ", bottom-rule: false" if is_last_05 else ""
+            lines.append(
+                f'#plate-row(\n'
+                f'  "{escape_typst(plate_title)}",\n'
+                f'  [{escape_typst(plate_key)}],\n'
+                f'  [{escape_typst(desc_txt)}]{b_rule_arg},\n'
+                f')'
+            )
+            lines.append("")
+            i += 1
+            continue
+
+        # 6) Section 06：关键装备与硬数据快览（外栏模块名 10pt，正文栏结构化明细）
+        if current_sec == "06":
+            m_sg = SPEC_GROUP_RE.match(t)
+            if m_sg:
+                spec_title = m_sg.group(1).strip()
+                spec_sub = (m_sg.group(2) or "").strip()
+                inline_body = (m_sg.group(3) or "").strip()
+            else:
+                spec_title, spec_sub, inline_body = t, "", ""
+
+            spec_items_raw: List[str] = []
+            if inline_body:
+                spec_items_raw.extend(split_top_level(inline_body, seps=("；", ";")))
+
+            j = i + 1
+            while j < n and paragraphs[j]["is_list"]:
+                spec_items_raw.append(paragraphs[j]["text"].strip())
+                j += 1
+
+            is_last_06 = (
+                j >= n
+                or ((not paragraphs[j]["is_list"]) and (
+                    bool(H1_RE.match(paragraphs[j]["text"]))
+                    or bool(is_book_title(paragraphs[j]["text"]))
+                    or bool(GLOSSARY_HEAD_RE.match(paragraphs[j]["text"]))
+                ))
+            )
+            b_rule_arg = ", bottom-rule: false" if is_last_06 else ""
+
+            rendered_specs: List[str] = []
+            for item_txt in spec_items_raw:
+                clean_it = re.sub(r"^[•·\-]\s*", "", item_txt).strip()
+                rendered_specs.append(
+                    render_tufte_inline(
+                        clean_it,
+                        [False] * len(clean_it),
+                        [False] * len(clean_it),
+                        lang=lang,
+                        keep_styles=False,
+                        allow_leading_tag=False,
+                    )
+                )
+
+            items_arg = format_margin_arg(rendered_specs)
+            lines.append(
+                f'#spec-row(\n'
+                f'  "{escape_typst(spec_title)}",\n'
+                f'  [{escape_typst(spec_sub)}],\n'
+                f'  {items_arg}{b_rule_arg},\n'
+                f')'
+            )
+            lines.append("")
+            i = j
+            continue
+
+        # 7) 阵营标题与阶段小标题（01/03 节的【红方】/【蓝方】为阵营标题；02 节内为行内徽标正文）
+        is_faction_prefix = bool(re.match(r"^(?:【(?:红方|蓝方)[^】]*】|\[(?:RED|BLUE)[^\]]*\])", t, re.I))
+        is_h2_heading = (
+            (not is_list)
+            and (H2_RE.match(t) or p["named_style"] == "HEADING_2")
+            and not (current_sec == "02" and is_faction_prefix)
+        )
+        if is_h2_heading:
+            m_red_h = re.match(r"^【(红方[^】]*)】\s*(.*)$", t)
+            m_blue_h = re.match(r"^【(蓝方[^】]*)】\s*(.*)$", t)
+            m_en_red_h = re.match(r"^\[(RED[^\]]*)\]\s*(.*)$", t, re.I)
+            m_en_blue_h = re.match(r"^\[(BLUE[^\]]*)\]\s*(.*)$", t, re.I)
+
+            if m_red_h:
+                rest = m_red_h.group(2).lstrip("｜| ").strip()
+                label = f"{m_red_h.group(1)}｜{rest}" if rest else m_red_h.group(1)
+                lines.append(f'#faction-heading("red", "{escape_typst(label)}")')
+            elif m_blue_h:
+                rest = m_blue_h.group(2).lstrip("｜| ").strip()
+                label = f"{m_blue_h.group(1)}｜{rest}" if rest else m_blue_h.group(1)
+                lines.append(f'#faction-heading("blue", "{escape_typst(label)}")')
+            elif m_en_red_h:
+                rest = m_en_red_h.group(2).lstrip("|｜ ").strip()
+                label = f"{m_en_red_h.group(1)} | {rest}" if rest else m_en_red_h.group(1)
+                lines.append(f'#faction-heading("red", "{escape_typst(label)}")')
+            elif m_en_blue_h:
+                rest = m_en_blue_h.group(2).lstrip("|｜ ").strip()
+                label = f"{m_en_blue_h.group(1)} | {rest}" if rest else m_en_blue_h.group(1)
+                lines.append(f'#faction-heading("blue", "{escape_typst(label)}")')
+            else:
+                lines.append(f'#sub-heading("{escape_typst(t)}")')
+            lines.append("")
+            i += 1
+            continue
+
+        # 8) 独立胜负手（前段无边注时）
+        if not is_list and OUTCOME_RE.match(t):
+            lines.append(f"#{parse_outcome_call(t, lang=lang, in_tail=False)}")
+            lines.append("")
+            i += 1
+            continue
+
+        # 9) 普通正文段落（检测紧邻 `[边注｜...]` 块 + 自动预看 `tail: outcome(...)`）
+        main_rendered = render_tufte_inline(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
+        if i + 1 < n and (not paragraphs[i + 1]["is_list"]) and SIDENOTE_RE.match(paragraphs[i + 1]["text"]):
+            m_title, m_items, next_i = collect_sidenote_items(paragraphs, i + 1)
+            margin_arg = format_margin_arg(m_items)
+
+            # 预看紧随其后是否为胜负手，若是则自动挂入 tail 实现无白洞顺排
+            tail_arg = ""
+            if next_i < n and (not paragraphs[next_i]["is_list"]) and OUTCOME_RE.match(paragraphs[next_i]["text"]):
+                oc_expr = parse_outcome_call(paragraphs[next_i]["text"], lang=lang, in_tail=True)
+                tail_arg = f",\n  tail: {oc_expr}"
+                next_i += 1
+
+            lines.append(
+                f'#paired-para(\n'
+                f'  "{escape_typst(m_title)}",\n'
+                f'  {margin_arg},\n'
+                f'  [\n    {main_rendered}\n  ]{tail_arg},\n'
+                f')'
+            )
+            lines.append("")
+            i = next_i
+            continue
+
+        # 无边注普通正文段
+        lines.append(main_rendered)
+        lines.append("")
+        i += 1
+
+    close_edition()
+    return "\n".join(lines).strip() + "\n"
+
+
+# ==================== Legacy 麦肯锡风（v2.9.5）行内渲染与转译器 ====================
+
+def render_inline_legacy(
     text: str,
     bold: List[bool],
     italic: List[bool],
@@ -401,7 +1074,7 @@ def render_inline_typst(
     return "".join(parts)
 
 
-def render_glossary_entry_typst(p: dict) -> str:
+def render_glossary_entry_legacy(p: dict) -> str:
     text = p["text"]
     colon_idx = text.find("：")
     if colon_idx < 0:
@@ -420,7 +1093,7 @@ def render_glossary_entry_typst(p: dict) -> str:
             en_term = " / ".join(parts[:cn_idx]).strip()
             cn_term = " / ".join(parts[cn_idx:]).strip()
             page_arg = f"[{escape_typst(page_ref)}]" if page_ref else "none"
-            desc_rendered = render_inline_typst(
+            desc_rendered = render_inline_legacy(
                 desc_raw,
                 [False] * len(desc_raw),
                 [False] * len(desc_raw),
@@ -432,13 +1105,11 @@ def render_glossary_entry_typst(p: dict) -> str:
                 f"page-ref: {page_arg})[{desc_rendered}]"
             )
 
-    fallback = render_inline_typst(text, p["bold"], p["italic"], lang="zh", keep_styles=True)
+    fallback = render_inline_legacy(text, p["bold"], p["italic"], lang="zh", keep_styles=True)
     return f"#glossary-entry-raw[{fallback}]"
 
 
-# ==================== Docs AST → Typst 源码生成 ====================
-
-def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
+def transpile_to_legacy_typst(paragraphs: List[dict], template_rel_import: str) -> str:
     lines: List[str] = [
         f'#import "{template_rel_import}": *',
         "#show: osprey-doc",
@@ -476,7 +1147,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
             prev_was_h1 = False
             lang = "en" if (title_count >= 2 and not CJK_RE.search(t)) else "zh"
             switch_edition(lang)
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
             lines.append(f'  #doc-title(lang: "{lang}")[{rendered}]')
             i += 1
             continue
@@ -514,7 +1185,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
                     cn_part, en_part = t, ""
                 lines.append(f"#glossary-group([{escape_typst(cn_part)}], [{escape_typst(en_part)}])")
             else:
-                lines.append(render_glossary_entry_typst(p))
+                lines.append(render_glossary_entry_legacy(p))
             i += 1
             continue
 
@@ -530,7 +1201,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
                 or FACT3_RE.match(paragraphs[i]["text"])
             ):
                 fp = paragraphs[i]
-                f_str = render_inline_typst(
+                f_str = render_inline_legacy(
                     fp["text"], fp["bold"], fp["italic"], lang=lang, is_fact=True, keep_styles=True
                 )
                 fact_args.append(f"[{f_str}]")
@@ -540,7 +1211,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
 
         if not is_list and BLUF_RE.match(t):
             prev_was_h1 = False
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
             lines.append(f'  #bluf-box(lang: "{lang}")[{rendered}]')
             i += 1
             continue
@@ -554,7 +1225,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
                 nxt = paragraphs[i]
                 nt = nxt["text"]
                 if nxt["is_list"]:
-                    item_str = render_inline_typst(
+                    item_str = render_inline_legacy(
                         nt, nxt["bold"], nxt["italic"], lang=lang, is_list=True, keep_styles=True
                     )
                     box_items.append(f"[{item_str}]")
@@ -570,7 +1241,7 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
         if not is_list and H1_RE.match(t):
             in_cross_era = bool(CROSS_ERA_RE.search(t))
             ce_flag = "true" if in_cross_era else "false"
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, keep_styles=False)
             lines.append(f'  #sec-h1(lang: "{lang}", cross-era: {ce_flag})[{rendered}]')
             prev_was_h1 = True
             i += 1
@@ -579,14 +1250,14 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
         if not is_list and (H2_RE.match(t) or p["named_style"] == "HEADING_2"):
             after_flag = "true" if prev_was_h1 else "false"
             prev_was_h1 = False
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, is_h2=True, keep_styles=False)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, is_h2=True, keep_styles=False)
             lines.append(f'  #sec-h2(lang: "{lang}", after-h1: {after_flag})[{rendered}]')
             i += 1
             continue
 
         if OUTCOME_RE.search(t):
             prev_was_h1 = False
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
             lines.append(f'  #outcome-box(lang: "{lang}")[{rendered}]')
             i += 1
             continue
@@ -594,12 +1265,12 @@ def transpile_to_typst(paragraphs: List[dict], template_rel_import: str) -> str:
         prev_was_h1 = False
         if is_list:
             ce_flag = "true" if in_cross_era else "false"
-            rendered = render_inline_typst(
+            rendered = render_inline_legacy(
                 t, p["bold"], p["italic"], lang=lang, is_list=True, in_cross_era=in_cross_era, keep_styles=True
             )
             lines.append(f'  #osprey-bullet(lang: "{lang}", cross-era: {ce_flag})[{rendered}]')
         else:
-            rendered = render_inline_typst(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
+            rendered = render_inline_legacy(t, p["bold"], p["italic"], lang=lang, keep_styles=True)
             lines.append(f'  #body-par(lang: "{lang}")[{rendered}]')
         i += 1
 
@@ -633,7 +1304,7 @@ def run_gate2_compile(typ_path: Path, pdf_path: Path, fonts: Dict[str, str]) -> 
     return True, "0 err / 0 warn"
 
 
-def run_gate3_pdf_audit(pdf_path: Path) -> Tuple[bool, int, str]:
+def run_gate3_pdf_audit(pdf_path: Path, protocol: str = "tufte") -> Tuple[bool, int, str]:
     reader = PdfReader(str(pdf_path))
     pages = reader.pages
     total = len(pages)
@@ -650,7 +1321,7 @@ def run_gate3_pdf_audit(pdf_path: Path) -> Tuple[bool, int, str]:
         non_ws = len(re.sub(r"\s+", "", txt))
         if non_ws < 20:
             blank_pages.append(idx)
-        if en_page is None and ("Executive Takeaway" in txt or "Time & Theater:" in txt):
+        if en_page is None and ("Executive Takeaway" in txt or "Time & Theater:" in txt or "ENGLISH EDITION" in txt):
             en_page = idx
         if glossary_page is None and ("Bilingual Tactical Glossary" in txt or "核心军语双语速查" in txt):
             glossary_page = idx
@@ -660,7 +1331,8 @@ def run_gate3_pdf_audit(pdf_path: Path) -> Tuple[bool, int, str]:
     if blank_pages:
         return False, total, f"检测到空白页: {blank_pages}"
 
-    anchors = [f"共{total}页"]
+    skin_tag = "Tufte" if protocol == "tufte" else "v2.9.5"
+    anchors = [skin_tag, f"共{total}页"]
     if en_page:
         anchors.append(f"英P{en_page}")
     if glossary_page:
@@ -710,18 +1382,20 @@ def main():
 
         prev = manifest.get(doc_id)
         pdf_still_exists = bool(prev and prev.get("pdfFileId") in existing_pdf_ids)
+        prev_ver = prev.get("templateVersion", "") if prev else ""
 
+        # 快速缓存判断：若时间戳未变且已命中任一现行模板版本，先跳过避免重复拉取 Docs JSON
         if (
             not force_rebuild
             and pdf_still_exists
             and int(prev.get("sourceModifiedMs", 0)) == mod_ms
-            and prev.get("templateVersion") == TEMPLATE_VERSION
+            and prev_ver in (TEMPLATE_VERSION_TUFTE, TEMPLATE_VERSION_LEGACY)
         ):
             skipped += 1
             continue
 
         if not ready and not force_rebuild:
-            print(f"⏳ 跳过（等待 v2.9.5-LTS 完成清洗）：{name}")
+            print(f"⏳ 跳过（等待上游脚本完成清洗）：{name}")
             summary_rows.append(f"| {name} | ⏳ 待上游清洗 | - | - | 跳过 |")
             skipped += 1
             continue
@@ -730,8 +1404,11 @@ def main():
         try:
             doc_resp = bridge.call("get_doc", docId=doc_id)
             paragraphs, table_count = extract_paragraphs(doc_resp["doc"])
+            protocol = detect_protocol(paragraphs)
+            active_ver = TEMPLATE_VERSION_TUFTE if protocol == "tufte" else TEMPLATE_VERSION_LEGACY
+            print(f"  📐 命中排版皮肤：{protocol} ({active_ver})")
 
-            g1_ok, g1_issues = run_gate1_ast_audit(name, paragraphs, table_count)
+            g1_ok, g1_issues = run_gate1_ast_audit(name, paragraphs, table_count, protocol=protocol)
             if not g1_ok:
                 msg = "; ".join(g1_issues)
                 print(f"❌ Gate 1 拦截 [{name}]：{msg}")
@@ -743,7 +1420,10 @@ def main():
             typ_path = BUILD_DIR / f"{safe_stem}.typ"
             pdf_path = BUILD_DIR / f"{safe_stem}.pdf"
 
-            typ_src = transpile_to_typst(paragraphs, "../templates/osprey_v295.typ")
+            if protocol == "tufte":
+                typ_src = transpile_to_tufte_typst(paragraphs, "../templates/osprey_tufte_spread.typ")
+            else:
+                typ_src = transpile_to_legacy_typst(paragraphs, "../templates/osprey_v295.typ")
             typ_path.write_text(typ_src, encoding="utf-8")
 
             g2_ok, g2_msg = run_gate2_compile(typ_path, pdf_path, fonts)
@@ -753,7 +1433,7 @@ def main():
                 failed += 1
                 continue
 
-            g3_ok, page_count, g3_msg = run_gate3_pdf_audit(pdf_path)
+            g3_ok, page_count, g3_msg = run_gate3_pdf_audit(pdf_path, protocol=protocol)
             if not g3_ok:
                 print(f"❌ Gate 3 PDF 拦截 [{name}]：{g3_msg}")
                 summary_rows.append(f"| {name} | ✅ PASS | ✅ {g2_msg} | ❌ {g3_msg} | 拦截 |")
@@ -768,7 +1448,7 @@ def main():
                 fileName=pdf_filename,
                 pdfBase64=pdf_b64,
                 sourceModifiedMs=mod_ms,
-                templateVersion=TEMPLATE_VERSION,
+                templateVersion=active_ver,
                 pageCount=page_count,
                 auditSummary=g3_msg,
             )
@@ -784,7 +1464,7 @@ def main():
     summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_file:
         with open(summary_file, "a", encoding="utf-8") as sf:
-            sf.write(f"### Osprey Typst PDF 自动巡检报告 (`{TEMPLATE_VERSION}`)\n\n")
+            sf.write(f"### Osprey Typst PDF 自动巡检报告 (`{TEMPLATE_VERSION_TUFTE}` / `{TEMPLATE_VERSION_LEGACY}`)\n\n")
             sf.write(f"- 新发布：**{built}** 篇 ｜ 跳过未变更：**{skipped}** 篇 ｜ 门禁拦截/异常：**{failed}** 篇\n\n")
             if summary_rows:
                 sf.write("| 文档名 | Gate 1 (AST) | Gate 2 (Typst) | Gate 3 (PDF 锚点) | 结果 |\n")
