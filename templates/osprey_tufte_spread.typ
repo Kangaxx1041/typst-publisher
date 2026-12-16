@@ -1,19 +1,23 @@
 // ============================================================================
-// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r1 · Tablet Landscape)
+// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r2 · Tablet Landscape)
 // 协议：一数一落点（Single Source of Truth）· 01–04 主文/轻量边注零复述 + 指针跳转
 // 架构：01 博弈底牌 → 02 动态推演 → 03 脆性边界 → 04 跨时代合参 → 05 视觉图版索引 → 06 硬数据快览 → 英文全版 → 双语军语速查
 // 版式：无封面镜像对开（奇左偶右 · 中缝 9mm · 主文 110mm / 外栏 75mm · 无页眉 · 通高分界线）
+// r2 工程加固：
+//   - 补全 4 款静态白名单字体互保回退链，确保 CI `--ignore-system-fonts` 环境下零缺字/零告警；
+//   - 修复英文版 `#outcome` 全角冒号混入问题（按 `text.lang` 自动切换 `: ` 与 `：`）；
+//   - 统一组件参数同时兼容 string 与 content，杜绝特殊字符转义冲突。
 // 引擎：纯原生 Typst 0.12 / 0.13+（零外部依赖 · 2-Pass 必收敛 · 0 Error · 0 Warning）
 // ============================================================================
 
-// --- 0. 字体与核心开关配置（对接 CI --input font_* 白名单注入，零回退警告）---
+// --- 0. 字体与核心开关配置（对接 CI --input font_* 四款静态白名单注入，互保回退零告警）---
 #let _f-cn      = sys.inputs.at("font_cn", default: "Noto Serif CJK SC")
-#let _f-en      = sys.inputs.at("font_en", default: "EB Garamond")
+#let _f-en      = sys.inputs.at("font_en", default: "Newsreader")
 #let _f-sans    = sys.inputs.at("font_sans", default: "Noto Sans CJK SC")
 #let _f-sans-en = sys.inputs.at("font_sans_en", default: "Inter")
 
-#let font-zh = (_f-cn,)
-#let font-en = (_f-en, _f-sans-en, _f-cn)
+#let font-zh = (_f-cn, _f-sans, _f-en, _f-sans-en)
+#let font-en = (_f-en, _f-sans-en, _f-cn, _f-sans)
 
 // 无封面开关：true = 第 1 页在左、第 2 页在右（平板双页直开）；false = 第 1 页单独封面在右
 #let no-cover = true
@@ -93,7 +97,7 @@
       let left-pg = is-left-pg(p)
       let p-str = if p < 10 { "0" + str(p) } else { str(p) }
       let t-str = if total < 10 { "0" + str(total) } else { str(total) }
-      let page-num = text(size: 8pt, fill: c-stone, p-str + " / " + t-str)
+      let page-num = text(font: font-en, size: 8pt, fill: c-stone, p-str + " / " + t-str)
       let ftr = block(
         width: 100%,
         if left-pg {
@@ -128,14 +132,14 @@
 }
 
 #let en-edition(body) = {
-  pagebreak()
+  pagebreak(weak: true)
   set text(font: font-en, size: 10pt, fill: c-ink, lang: "en", region: "gb")
   set par(leading: 0.78em, spacing: 1.08em, justify: true)
   body
 }
 
 #let glossary-edition(body) = {
-  pagebreak()
+  pagebreak(weak: true)
   set text(font: font-zh, size: 9.5pt, fill: c-ink, lang: "zh", region: "cn")
   set par(leading: 0.96em, spacing: 1.15em, justify: true)
   body
@@ -195,6 +199,9 @@
     if bottom-rule { 1.2mm } else { 0.85mm }
   }
 
+  let has-m-title = margin-title != none and margin-title != "" and margin-title != []
+  let has-m-body = margin-body != none and margin-body != "" and margin-body != [] and not (type(margin-body) == array and margin-body.len() == 0)
+
   let m-box = block(
     width: margin-col-w,
     inset: (top: m-top-inset, bottom: 0.4mm),
@@ -203,14 +210,14 @@
       set align(left)
       set par(leading: m-leading, spacing: m-item-gap, justify: false)
       set text(size: margin-size, fill: c-stone)
-      if margin-title != none and margin-title != "" {
+      if has-m-title {
         block(
           above: 0pt,
-          below: if margin-body != [] and margin-body != none { m-title-gap } else { 0pt },
+          below: if has-m-body { m-title-gap } else { 0pt },
           text(weight: "bold", fill: c-brick, size: margin-title-size, margin-title),
         )
       }
-      if margin-body != [] and margin-body != none {
+      if has-m-body {
         block(
           above: 0pt,
           below: 0pt,
@@ -406,11 +413,11 @@
       text(size: 8pt, weight: "bold", fill: c-brick, tracking: 0.06em, kicker)
       v(1.5mm)
       text(size: 19pt, weight: "bold", fill: c-ink, title)
-      if subtitle != none {
+      if subtitle != none and subtitle != "" {
         v(1.2mm)
         text(size: 11pt, fill: rgb("#4A453F"), subtitle)
       }
-      if en-sub != none {
+      if en-sub != none and en-sub != "" {
         v(1mm)
         text(font: font-en, size: 9.8pt, style: "italic", fill: c-brick, en-sub)
       }
@@ -463,8 +470,10 @@
   )
 }
 
+// 阶段胜负手收束条：按中英文自动切换标点（中文 `：`，英文 `: `）
 #let outcome(label-str, body, above: 3.4mm, below: 5mm) = context {
   let is-en = text.lang == "en"
+  let colon = if is-en { ": " } else { "：" }
   block(
     breakable: false,
     above: above,
@@ -473,7 +482,7 @@
     below: below,
     {
       set par(leading: if is-en { 0.72em } else { 0.96em })
-      text(size: 9.2pt, style: "italic", fill: c-brick)[#text(weight: "bold")[▸ #label-str：]#body]
+      text(size: 9.2pt, style: "italic", fill: c-brick)[#text(weight: "bold")[▸ #label-str#colon]#body]
     },
   )
 }
