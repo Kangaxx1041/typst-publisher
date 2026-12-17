@@ -29,7 +29,7 @@ import requests
 from pypdf import PdfReader
 
 # 双皮肤模板版本号（微调对应 .typ 模板参数时，递增对应版本号即可自动增量重编）
-TEMPLATE_VERSION_TUFTE = "v3.0-tufte-spread-r2"
+TEMPLATE_VERSION_TUFTE = "v3.0-tufte-spread-r3"
 TEMPLATE_VERSION_LEGACY = "v2.9.5-parity-r3"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
