@@ -4,10 +4,10 @@ Osprey 拆书库 · Google Doc → Typst (双皮肤引擎 r2) → PDF 自动巡�
 =============================================================================
 仅面向 01_单册卡片 生成平板阅读版 PDF（跳过 03_逐章覆盖矩阵）。
 支持双皮肤自动路由（零历史回归）：
-  - 塔夫特镜像对开主力皮肤 (`v3.0-tufte-spread-r2` → `templates/osprey_tufte_spread.typ`)：
+- 塔夫特镜像对开主力皮肤 (`v3.0-tufte-spread-r4` → `templates/osprey_tufte_spread.typ`)：
     自动识别含 `[边注｜...]` 协议或 `05`/`06` 章节的新版拆书卡片，渲染为无封面镜像双页
     （奇左偶右 · 9mm 中缝 · 110mm 主文 / 75mm 外栏 · 一数一落点 · 2-Pass 必收敛）。
-  - 麦肯锡智库风历史兼容皮肤 (`v2.9.5-parity-r3` → `templates/osprey_v295.typ`)：
+- 麦肯锡智库风历史兼容皮肤 (`v2.9.5-parity-r3` → `templates/osprey_v295.typ`)：
     自动识别存量旧版单栏卡片并保持缓存命中，无需返工历史归档。
 
 三道硬门禁（全通才原子上传至 Drive 的 04_阅读版PDF）：
@@ -77,13 +77,22 @@ GLOSSARY_HEAD_RE = re.compile(
 GLOSSARY_GROUP_RE = re.compile(r"^[A-D][\.\、]\s+")
 GLOSSARY_SUB_RE = re.compile(r"^(?:按[「“]|Categorized\s+by|Grouped\s+by)", re.I)
 BOOK_TITLE_EXCL_RE = re.compile(
-    r"^\[(?:RED|BLUE|Technical Quick-Reference|Visual & Plate Anchors|边注|Sidenote|Marginalia|图版辅文|硬数据|Spec)\b[^\]]*\]",
+    r"^\[(?:RED|BLUE|Technical Quick-Reference|Visual & Plate Anchors|"
+    r"边注|Sidenote|Marginalia|图版辅文|硬数据|规格|Spec|"
+    r"Non-Tactical Friction|Non-Combat Friction|Note|Notes|Caveat|Update|非战术摩擦)"
+    r"(?:[\s｜\|\]：:]|$)",
     re.I,
 )
-BOOK_TITLE_RE = re.compile(r"^\[[^\]]+\]\s*\S")
+# 仅匹配标准丛书编号前缀（如 [Air Campaign-003] / [Men-at-Arms-235] / [Battle Orders-1]），
+# 禁止方括号内出现竖线/冒号/中点，并要求括号内含丛书编号数字，彻底杜绝正文方括号标签误判为书名
+BOOK_TITLE_RE = re.compile(r"^\[[^\]\|｜·:]+?[\-\s#]\d+[A-Za-z]?\]\s*\S")
 
 
 def is_book_title(text: str) -> bool:
+    if not text or not text.startswith("["):
+        return False
+    if SIDENOTE_RE.match(text):
+        return False
     return (not BOOK_TITLE_EXCL_RE.match(text)) and bool(BOOK_TITLE_RE.match(text))
 
 
