@@ -1,12 +1,11 @@
 // ============================================================================
-// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r4 · Tablet Landscape)
+// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r5 · Tablet Landscape)
 // 协议：1 对 1 顶部对齐单行内联短边注（01–04 非阻塞流式外栏 + 05/06/军语结构化双栏）
 // 架构：01 博弈底牌 → 02 动态推演 → 03 脆性边界 → 04 跨时代合参 → 05 视觉图版索引 → 06 硬数据快览 → 英文全版 → 双语军语速查
 // 版式：无封面镜像对开（奇左偶右 · 中缝 9mm · 主文 110mm / 外栏 75mm · 无页眉 · 通高分界线）
-// r4 工程修复：
-//   - 彻底解耦「内联坐标采集」与「外栏绘制」：将 01–04 节流式边注移至 `page(foreground)` 完整 A4 画布层绘制，
-//     根除 `box(0pt, 0pt)` 内嵌 `place()` 导致的边注子块高度归零叠压问题；
-//   - 保留同页 `<osprey-mn-barrier>` 与 `<osprey-mn-floor>` 双边界防撞求解，微调中英首行光学顶齐基线；
+// r5 工程微调：
+//   - 强化 `#masthead` 对空 `meta2`（`[]` / `none` / `""`）的条件守卫，彻底消除单流元信息与精简军语题头底部的幽灵留白；
+//   - 延续 r4 完整 A4 画布 `page(foreground)` 非阻塞流式边注绘制与 `<osprey-mn-barrier>` / `<osprey-mn-floor>` 双边界防撞；
 //   - 100% 兼容存量卡片，3-Pass 内确定性收敛。
 // 引擎：纯原生 Typst 0.12 / 0.13+（零外部依赖 · 0 Error · 0 Warning）
 // ============================================================================
@@ -610,6 +609,11 @@
 
 // --- 7. 各级标题与结构组件（题头白底遮断背景分界线；严格“上远下近”间距）---
 #let masthead(kicker, title, subtitle, en-sub, meta1, meta2) = {
+  let has-subtitle = subtitle != none and subtitle != "" and subtitle != []
+  let has-en-sub   = en-sub != none and en-sub != "" and en-sub != []
+  let has-meta1    = meta1 != none and meta1 != "" and meta1 != []
+  let has-meta2    = meta2 != none and meta2 != "" and meta2 != []
+
   full-width({
     block(
       width: 100%,
@@ -622,20 +626,28 @@
         text(size: 8pt, weight: "bold", fill: c-brick, tracking: 0.06em, kicker)
         v(1.5mm)
         text(size: 19pt, weight: "bold", fill: c-ink, title)
-        if subtitle != none and subtitle != "" {
+        if has-subtitle {
           v(1.2mm)
           text(size: 11pt, fill: rgb("#4A453F"), subtitle)
         }
-        if en-sub != none and en-sub != "" {
+        if has-en-sub {
           v(1mm)
           text(font: font-en, size: 9.8pt, style: "italic", fill: c-brick, en-sub)
         }
-        v(2.5mm)
-        line(length: 100%, stroke: 0.4pt + c-hairline)
-        v(2mm)
-        text(size: 8.2pt, fill: c-stone)[#meta1]
-        v(0.8mm)
-        text(size: 8.2pt, fill: c-stone)[#meta2]
+        if has-meta1 or has-meta2 {
+          v(2.5mm)
+          line(length: 100%, stroke: 0.4pt + c-hairline)
+          v(2mm)
+          if has-meta1 {
+            text(size: 8.2pt, fill: c-stone)[#meta1]
+          }
+          if has-meta1 and has-meta2 {
+            v(0.8mm)
+          }
+          if has-meta2 {
+            text(size: 8.2pt, fill: c-stone)[#meta2]
+          }
+        }
       },
     )
     v(3.5mm)
