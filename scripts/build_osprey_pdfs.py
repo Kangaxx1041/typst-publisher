@@ -4,7 +4,7 @@ Osprey 拆书库 · Google Doc → Typst (双皮肤引擎 r2) → PDF 自动巡�
 =============================================================================
 仅面向 01_单册卡片 生成平板阅读版 PDF（跳过 03_逐章覆盖矩阵）。
 支持双皮肤自动路由（零历史回归）：
-- 塔夫特镜像对开主力皮肤 (`v3.0-tufte-spread-r4` → `templates/osprey_tufte_spread.typ`)：
+- 塔夫特镜像对开主力皮肤 (`v3.0-tufte-spread-r5` → `templates/osprey_tufte_spread.typ`)：
     自动识别含 `[边注｜...]` 协议或 `05`/`06` 章节的新版拆书卡片，渲染为无封面镜像双页
     （奇左偶右 · 9mm 中缝 · 110mm 主文 / 75mm 外栏 · 一数一落点 · 2-Pass 必收敛）。
 - 麦肯锡智库风历史兼容皮肤 (`v2.9.5-parity-r3` → `templates/osprey_v295.typ`)：
@@ -28,8 +28,8 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from pypdf import PdfReader
 
-# 双皮肤模板版本号（微调对应 .typ 模板参数时，递增对应版本号即可自动增量重编）
-TEMPLATE_VERSION_TUFTE = "v3.0-tufte-spread-r4"
+# 双皮肤模板版本号（微调对应 .typ 模板或转译规则时，递增对应版本号即可自动增量重编）
+TEMPLATE_VERSION_TUFTE = "v3.0-tufte-spread-r5"
 TEMPLATE_VERSION_LEGACY = "v2.9.5-parity-r3"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -451,9 +451,10 @@ def render_tufte_inline(
     allow_leading_tag: bool = True,
     force_lead_bold: bool = False,
 ) -> str:
-    """将普通段落文本渲染为 Tufte 模板内联标记（支持行首红蓝标签、原生粗斜体与无样式句首小标加粗）。"""
+    """将普通段落文本渲染为 Tufte 模板内联标记（支持行首红蓝标签、原生粗斜体与中英段头小标稳定加粗）。"""
     tokens: List[Tuple[int, int, str]] = []
     occupied = [False] * len(text)
+    lead_start = 0
 
     if allow_leading_tag:
         if lang == "zh":
@@ -463,10 +464,12 @@ def render_tufte_inline(
                 for idx in range(m_red.start(), m_red.end()):
                     occupied[idx] = True
                 tokens.append((m_red.start(), m_red.end(), f"#red-tag({typst_str(m_red.group(1))})"))
+                lead_start = m_red.end()
             elif m_blue:
                 for idx in range(m_blue.start(), m_blue.end()):
                     occupied[idx] = True
                 tokens.append((m_blue.start(), m_blue.end(), f"#blue-tag({typst_str(m_blue.group(1))})"))
+                lead_start = m_blue.end()
         else:
             m_red = re.match(r"^\[(RED[^\]]*)\]\s*", text, re.I)
             m_blue = re.match(r"^\[(BLUE[^\]]*)\]\s*", text, re.I)
@@ -474,19 +477,31 @@ def render_tufte_inline(
                 for idx in range(m_red.start(), m_red.end()):
                     occupied[idx] = True
                 tokens.append((m_red.start(), m_red.end(), f"#red-tag({typst_str(m_red.group(1))})"))
+                lead_start = m_red.end()
             elif m_blue:
                 for idx in range(m_blue.start(), m_blue.end()):
                     occupied[idx] = True
                 tokens.append((m_blue.start(), m_blue.end(), f"#blue-tag({typst_str(m_blue.group(1))})"))
+                lead_start = m_blue.end()
 
-    # 仅在源段无原生粗体（或显式要求如 06 节明细）时，启用句首小标题启发式加粗，避免误伤英文普通句子中的冒号
-    has_native_bold = keep_styles and any(bold)
-    if force_lead_bold or (not has_native_bold):
-        lead_m = re.match(r"^([^：:，,。.;；\n]{2,36}[：:])\s*", text)
-        if lead_m and not any(occupied[lead_m.start() : lead_m.end()]):
-            for idx in range(lead_m.start(), lead_m.end()):
-                occupied[idx] = True
-            tokens.append((lead_m.start(), lead_m.end(), f"#strong[{escape_typst_markup(lead_m.group(0))}]"))
+    # 段头小标稳定加粗：从行首红蓝标签之后开始匹配，放开中/英长标题与逗号，拦截句末标点与数字比值冒号
+    rest = text[lead_start:]
+    if lang == "zh":
+        lead_m = re.match(r"^([^：:。！？!?；;\n]{2,68}(?:：|:(?!\d)))", rest)
+    else:
+        lead_m = re.match(r"^((?:(?![.?!;]\s)[^:\n]){2,120}:)(?=\s|$)", rest)
+
+    if lead_m:
+        lead_s = lead_start
+        lead_e = lead_start + lead_m.end(1)
+        if not any(occupied[lead_s:lead_e]):
+            has_full_lead_bold = keep_styles and all(
+                bold[idx] for idx in range(lead_s, lead_e) if not text[idx].isspace()
+            )
+            if force_lead_bold or (not has_full_lead_bold):
+                for idx in range(lead_s, lead_e):
+                    occupied[idx] = True
+                tokens.append((lead_s, lead_e, f"#strong[{escape_typst_markup(text[lead_s:lead_e])}]"))
 
     tokens.sort(key=lambda x: x[0])
     parts: List[str] = []
@@ -527,7 +542,7 @@ def parse_tufte_masthead_and_anchor(
         main_title = right_topic
         sub_part = ""
 
-    # 2) 解析 Fact1（书目 / 路由 / 母题）
+    # 2) 解析 Fact1（书目 / 路由 / 母题）与 Fact2（时空 / 对阵），合并为单段竖线分隔流（中间不换行）
     f1_segs = [s.strip() for s in re.split(r"\s*[｜\|]\s*", fact1) if s.strip()]
     route_str = ""
     meta1_segs = []
@@ -559,6 +574,8 @@ def parse_tufte_masthead_and_anchor(
             typst_str(left_book_en) if left_book_en else "none"
         )
 
+    joiner = " ｜ " if lang == "zh" else " | "
+
     def render_meta_line(raw_line: str) -> str:
         segs = [s.strip() for s in re.split(r"\s*[｜\|]\s*", raw_line) if s.strip()]
         rendered_segs = []
@@ -570,11 +587,11 @@ def parse_tufte_masthead_and_anchor(
                 )
             else:
                 rendered_segs.append(escape_typst_markup(seg))
-        joiner = " ｜ " if lang == "zh" else " | "
         return joiner.join(rendered_segs)
 
-    meta1_typ = render_meta_line(" ｜ ".join(meta1_segs)) if meta1_segs else render_meta_line(fact1)
-    meta2_typ = render_meta_line(fact2)
+    meta_head = joiner.join(meta1_segs) if meta1_segs else fact1
+    combined_meta_raw = joiner.join([p for p in (meta_head, fact2) if p and p.strip()])
+    meta_combined_typ = render_meta_line(combined_meta_raw)
 
     masthead_call = (
         f"#masthead(\n"
@@ -582,8 +599,8 @@ def parse_tufte_masthead_and_anchor(
         f"  {typst_str(main_title)},\n"
         f"  {subtitle_arg},\n"
         f"  {en_sub_arg},\n"
-        f"  [{meta1_typ}],\n"
-        f"  [{meta2_typ}],\n"
+        f"  [{meta_combined_typ}],\n"
+        f"  [],\n"
         f")"
     )
 
@@ -779,7 +796,6 @@ def transpile_to_tufte_typst(paragraphs: List[dict], template_rel_import: str) -
                 g_cn, g_en = t, "Bilingual Tactical Glossary"
 
             sub1 = "按四类核心专题归纳，精准锚定原书页码，供双语精读与跨册合参。"
-            sub2 = "左页（奇页）词条居左翼、释义居右；右页（偶页）释义居左、词条居右翼，全本维持统一中轴视觉节奏。"
             if i + 1 < n and (not paragraphs[i + 1]["is_list"]) and GLOSSARY_SUB_RE.match(paragraphs[i + 1]["text"]):
                 sub1 = paragraphs[i + 1]["text"]
                 i += 1
@@ -792,7 +808,7 @@ def transpile_to_tufte_typst(paragraphs: List[dict], template_rel_import: str) -
                 f"  none,\n"
                 f"  {typst_str(g_en + ' · 词条与页码居外侧辅文栏，精确释义居内侧正文栏')},\n"
                 f"  [{escape_typst_markup(sub1)}],\n"
-                f"  [{escape_typst_markup(sub2)}],\n"
+                f"  [],\n"
                 f")"
             )
             lines.append("")
