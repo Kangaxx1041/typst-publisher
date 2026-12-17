@@ -1,12 +1,13 @@
 // ============================================================================
-// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r3 · Tablet Landscape)
+// Osprey 拆书库 · 塔夫特镜像对开定型模板 (v3.0-tufte-spread-r4 · Tablet Landscape)
 // 协议：1 对 1 顶部对齐单行内联短边注（01–04 非阻塞流式外栏 + 05/06/军语结构化双栏）
 // 架构：01 博弈底牌 → 02 动态推演 → 03 脆性边界 → 04 跨时代合参 → 05 视觉图版索引 → 06 硬数据快览 → 英文全版 → 双语军语速查
 // 版式：无封面镜像对开（奇左偶右 · 中缝 9mm · 主文 110mm / 外栏 75mm · 无页眉 · 通高分界线）
-// r3 工程升级：
-//   - 01–04 节 `#paired-para` 切换为「首行顶齐 + 非阻塞流式防撞引擎」，彻底根除正文等待辅文留白；
-//   - 引入同页 `<osprey-mn-barrier>`（题头/核心锚点下界）与 `<osprey-mn-floor>`（05/06 节上界）双边界防撞求解；
-//   - 100% 向后兼容存量 r2 卡片（保留可选 `tail` 参数与多条边注数组渲染），3-Pass 内确定性收敛。
+// r4 工程修复：
+//   - 彻底解耦「内联坐标采集」与「外栏绘制」：将 01–04 节流式边注移至 `page(foreground)` 完整 A4 画布层绘制，
+//     根除 `box(0pt, 0pt)` 内嵌 `place()` 导致的边注子块高度归零叠压问题；
+//   - 保留同页 `<osprey-mn-barrier>` 与 `<osprey-mn-floor>` 双边界防撞求解，微调中英首行光学顶齐基线；
+//   - 100% 兼容存量卡片，3-Pass 内确定性收敛。
 // 引擎：纯原生 Typst 0.12 / 0.13+（零外部依赖 · 0 Error · 0 Warning）
 // ============================================================================
 
@@ -48,8 +49,8 @@
 
 // 非阻塞流式边注光学微调参数
 #let mn-gap         = 4.2mm  // 同页相邻流式边注最小垂直间距
-#let mn-cap-lift-zh = 9.0pt  // 中文 10pt 首行基线 → 8.1pt 边注标题顶边光学对齐
-#let mn-cap-lift-en = 7.6pt  // 英文 10pt 首行基线 → 8.1pt 边注标题顶边光学对齐
+#let mn-cap-lift-zh = 8.4pt  // 中文 10pt 首行基线 → 8.1pt 边注标题顶边光学对齐
+#let mn-cap-lift-en = 7.2pt  // 英文 10pt 首行基线 → 8.1pt 边注标题顶边光学对齐
 
 // 判断当前页在平板双页中是否为左页（左页外栏在左，右页外栏在右）
 #let is-left-pg(p) = if no-cover { calc.odd(p) } else { calc.even(p) }
@@ -64,7 +65,111 @@
   }
 }
 
-// --- 3. 全局文档与页面包装（无页眉 + 通高连续分界线 + 极简纯灰左下/右下页码）---
+// --- 3A. 辅文条目与非阻塞防撞求解器（供 page foreground 与组件共用）---
+#let _mn-counter = counter("osprey-mn-id")
+
+#let render-items(items, item-gap: 0.88em) = {
+  if type(items) == array {
+    stack(dir: ttb, spacing: item-gap, ..items)
+  } else {
+    items
+  }
+}
+
+#let _strip-lead-space(c) = {
+  if type(c) == content and c.has("children") {
+    let ch = c.children
+    while ch.len() > 0 and ch.first() == [ ] {
+      ch = ch.slice(1)
+    }
+    if ch.len() == 0 { [] } else { ch.join() }
+  } else {
+    c
+  }
+}
+
+#let _solve-page-notes(page-notes, y-min, y-max, gap) = {
+  let n = page-notes.len()
+  if n == 0 { return (:) }
+
+  // 1) 顺推：优先顶齐对应正文首行，仅在上方同页辅文侵入时顺延
+  let ys = ()
+  for idx in range(n) {
+    let item = page-notes.at(idx)
+    let y = calc.max(y-min, item.anchor-y)
+    if idx > 0 {
+      let prev-end = ys.at(idx - 1) + page-notes.at(idx - 1).height + gap
+      y = calc.max(y, prev-end)
+    }
+    ys.push(y)
+  }
+
+  // 2) 回推：若末条越过 y-max（页脚或同页 05/06 节上沿），整组温和上收至安全区内
+  let last-i = n - 1
+  if ys.at(last-i) + page-notes.at(last-i).height > y-max {
+    ys.at(last-i) = calc.max(y-min, y-max - page-notes.at(last-i).height)
+    let k = last-i - 1
+    while k >= 0 {
+      let max-y = ys.at(k + 1) - page-notes.at(k).height - gap
+      if ys.at(k) > max-y {
+        ys.at(k) = calc.max(y-min, max-y)
+      }
+      k -= 1
+    }
+  }
+
+  let res = (:)
+  for idx in range(n) {
+    res.insert(str(page-notes.at(idx).id), ys.at(idx))
+  }
+  res
+}
+
+// 自包含流式边注盒（显式绑定字体与语种，确保在 page foreground 层渲染完全一致）
+#let _build-flow-margin-box(margin-title, margin-body, is-en, margin-size: 7.8pt, margin-title-size: 8.1pt) = {
+  let m-leading = if is-en { 0.52em } else { 0.62em }
+  let m-item-gap = if is-en { 0.68em } else { 0.78em }
+  let m-title-gap = if is-en { 1.8mm } else { 2.0mm }
+
+  let has-m-title = margin-title != none and margin-title != "" and margin-title != []
+  let has-m-body = margin-body != none and margin-body != "" and margin-body != [] and not (type(margin-body) == array and margin-body.len() == 0)
+
+  block(
+    breakable: false,
+    width: margin-col-w,
+    inset: (top: 0pt, bottom: 0.4mm),
+    stroke: none,
+    {
+      set align(left)
+      set text(
+        font: if is-en { font-en } else { font-zh },
+        size: margin-size,
+        fill: c-stone,
+        lang: if is-en { "en" } else { "zh" },
+        region: if is-en { "gb" } else { "cn" },
+      )
+      set par(leading: m-leading, spacing: m-item-gap, justify: false)
+      if has-m-title {
+        block(
+          breakable: false,
+          above: 0pt,
+          below: if has-m-body { m-title-gap } else { 0pt },
+          text(weight: "bold", fill: c-brick, size: margin-title-size, margin-title),
+        )
+      }
+      if has-m-body {
+        block(
+          breakable: false,
+          above: 0pt,
+          below: 0pt,
+          render-items(margin-body, item-gap: m-item-gap),
+        )
+      }
+    },
+  )
+}
+
+// --- 3B. 全局文档与页面包装（无页眉 + 通高分界线 + 前景层流式边注 + 极简页码）---
 #let osprey-tufte-doc(body) = {
   set page(
     paper: "a4",
@@ -94,6 +199,52 @@
           stroke: 0.5pt + c-hairline,
         ),
       )
+    },
+    // 在完整 A4 画布层统一求解并绘制本页所有 01–04 节非阻塞流式边注（零 0pt 高度截断）
+    foreground: context {
+      let my-pg = here().page()
+      let page-notes = query(<osprey-mn>)
+        .map(el => el.value)
+        .filter(v => v.page == my-pg)
+        .sorted(key: v => v.anchor-y.pt() * 10000 + v.id)
+
+      if page-notes.len() > 0 {
+        let first-y = page-notes.first().anchor-y
+        let last-y = page-notes.last().anchor-y
+
+        // 同页上界：严禁侵入题头 / 核心认知锚点外栏
+        let y-min = page-top
+        for b in query(<osprey-mn-barrier>) {
+          let bp = b.location().position()
+          if bp.page == my-pg and bp.y <= first-y + 1mm {
+            y-min = calc.max(y-min, bp.y + 2.5mm)
+          }
+        }
+
+        // 同页下界：严禁压页脚或撞入 05/06 节首条外栏
+        let y-max = page-y-max
+        for f in query(<osprey-mn-floor>) {
+          let fp = f.location().position()
+          if fp.page == my-pg and fp.y >= last-y - 1mm {
+            y-max = calc.min(y-max, fp.y - 3.5mm)
+          }
+        }
+        y-max = calc.max(y-min + 10mm, y-max)
+
+        let solved = _solve-page-notes(page-notes, y-min, y-max, mn-gap)
+        let left-pg = is-left-pg(my-pg)
+        let target-x = if left-pg { edge-outer } else { gutter-inner + main-col-w + col-gap }
+
+        for item in page-notes {
+          let py = solved.at(str(item.id), default: item.anchor-y)
+          place(
+            top + left,
+            dx: target-x,
+            dy: py,
+            item.box,
+          )
+        }
+      }
     },
     footer: context {
       let p = here().page()
@@ -149,102 +300,7 @@
   body
 }
 
-// 辅助函数：垂直辅文条目栈 + 清理内容块首部残留空格
-#let render-items(items, item-gap: 0.88em) = {
-  if type(items) == array {
-    stack(dir: ttb, spacing: item-gap, ..items)
-  } else {
-    items
-  }
-}
-
-#let _strip-lead-space(c) = {
-  if type(c) == content and c.has("children") {
-    let ch = c.children
-    while ch.len() > 0 and ch.first() == [ ] {
-      ch = ch.slice(1)
-    }
-    if ch.len() == 0 { [] } else { ch.join() }
-  } else {
-    c
-  }
-}
-
-// --- 4A. 非阻塞流式边注防撞求解器（专供 01–04 节，3-Pass 内确定性收敛）---
-#let _mn-counter = counter("osprey-mn-id")
-
-#let _solve-page-notes(page-notes, y-min, y-max, gap) = {
-  let n = page-notes.len()
-  if n == 0 { return (:) }
-
-  // 1) 顺推：优先顶齐对应正文首行，仅在上方同页辅文侵入时顺延
-  let ys = ()
-  for idx in range(n) {
-    let item = page-notes.at(idx)
-    let y = calc.max(y-min, item.anchor-y)
-    if idx > 0 {
-      let prev-end = ys.at(idx - 1) + page-notes.at(idx - 1).height + gap
-      y = calc.max(y, prev-end)
-    }
-    ys.push(y)
-  }
-
-  // 2) 回推：若末条越过 y-max（页脚或同页 05/06 节上沿），整组温和上收至安全区内
-  let last-i = n - 1
-  if ys.at(last-i) + page-notes.at(last-i).height > y-max {
-    ys.at(last-i) = calc.max(y-min, y-max - page-notes.at(last-i).height)
-    let k = last-i - 1
-    while k >= 0 {
-      let max-y = ys.at(k + 1) - page-notes.at(k).height - gap
-      if ys.at(k) > max-y {
-        ys.at(k) = calc.max(y-min, max-y)
-      }
-      k -= 1
-    }
-  }
-
-  let res = (:)
-  for idx in range(n) {
-    res.insert(str(page-notes.at(idx).id), ys.at(idx))
-  }
-  res
-}
-
-#let _build-flow-margin-box(margin-title, margin-body, is-en, margin-size: 7.8pt, margin-title-size: 8.1pt) = {
-  let m-leading = if is-en { 0.48em } else { 0.56em }
-  let m-item-gap = if is-en { 0.68em } else { 0.78em }
-  let m-title-gap = if is-en { 1.6mm } else { 1.8mm }
-
-  let has-m-title = margin-title != none and margin-title != "" and margin-title != []
-  let has-m-body = margin-body != none and margin-body != "" and margin-body != [] and not (type(margin-body) == array and margin-body.len() == 0)
-
-  block(
-    width: margin-col-w,
-    inset: (top: 0pt, bottom: 0.4mm),
-    stroke: none,
-    {
-      set align(left)
-      set par(leading: m-leading, spacing: m-item-gap, justify: false)
-      set text(size: margin-size, fill: c-stone)
-      if has-m-title {
-        block(
-          above: 0pt,
-          below: if has-m-body { m-title-gap } else { 0pt },
-          text(weight: "bold", fill: c-brick, size: margin-title-size, margin-title),
-        )
-      }
-      if has-m-body {
-        block(
-          above: 0pt,
-          below: 0pt,
-          render-items(margin-body, item-gap: m-item-gap),
-        )
-      }
-    },
-  )
-}
-
-// --- 4B. 确定性双栏行引擎（#tufte-row，专供核心认知锚点 / 05 图版 / 06 硬数据 / 双语军语表）---
+// --- 4A. 确定性双栏行引擎（#tufte-row，专供核心认知锚点 / 05 图版 / 06 硬数据 / 双语军语表）---
 #let tufte-row(
   margin-title: none,
   margin-body,
@@ -293,6 +349,7 @@
   let has-m-body = margin-body != none and margin-body != "" and margin-body != [] and not (type(margin-body) == array and margin-body.len() == 0)
 
   let m-box = block(
+    breakable: false,
     width: margin-col-w,
     inset: (top: m-top-inset, bottom: 0.4mm),
     stroke: none,
@@ -302,6 +359,7 @@
       set text(size: margin-size, fill: c-stone)
       if has-m-title {
         block(
+          breakable: false,
           above: 0pt,
           below: if has-m-body { m-title-gap } else { 0pt },
           text(weight: "bold", fill: c-brick, size: margin-title-size, margin-title),
@@ -309,6 +367,7 @@
       }
       if has-m-body {
         block(
+          breakable: false,
           above: 0pt,
           below: 0pt,
           render-items(margin-body, item-gap: m-item-gap),
@@ -378,7 +437,7 @@
   }
 }
 
-// --- 4C. 01–04 节非阻塞首行顶齐组件（#paired-para / #flow-para）---
+// --- 4B. 01–04 节非阻塞首行顶齐组件（纯坐标发射，由 page foreground 层统一绘制）---
 #let paired-para(margin-title, margin-body, main-body, tail: none) = {
   let clean-main = _strip-lead-space(main-body)
   let has-main = clean-main != none and clean-main != [] and clean-main != ""
@@ -397,67 +456,26 @@
       tail
     }
   } else {
+    // 仅发射纯元数据锚点，不在 0pt box 内执行 place()
     let anchor = box(width: 0pt, height: 0pt, {
       _mn-counter.step()
       context {
         let is-en = text.lang == "en"
         let my-id = _mn-counter.get().first()
         let pos = here().position()
-        let my-pg = pos.page
         let m-box = _build-flow-margin-box(margin-title, margin-body, is-en)
         let my-h = measure(m-box).height
         let cap-lift = if is-en { mn-cap-lift-en } else { mn-cap-lift-zh }
-        let my-anchor-y = pos.y - cap-lift
-
-        // 1) 发射静态锚点元数据（永不受 place() 影响，保证 3-Pass 内收敛）
-        [#metadata((id: my-id, page: my-pg, anchor-y: my-anchor-y, height: my-h)) <osprey-mn>]
-
-        // 2) 收集同页所有流式边注并求解防碰撞坐标
-        let page-notes = query(<osprey-mn>)
-          .map(el => el.value)
-          .filter(v => v.page == my-pg)
-          .sorted(key: v => v.anchor-y.pt() * 10000 + v.id)
-
-        let placed-y = my-anchor-y
-        if page-notes.len() > 0 {
-          let first-y = page-notes.first().anchor-y
-          let last-y = page-notes.last().anchor-y
-
-          // 同页上界：严禁侵入题头 / 核心认知锚点外栏
-          let y-min = page-top
-          for b in query(<osprey-mn-barrier>) {
-            let bp = b.location().position()
-            if bp.page == my-pg and bp.y <= first-y + 1mm {
-              y-min = calc.max(y-min, bp.y + 2.5mm)
-            }
-          }
-
-          // 同页下界：严禁压页脚或撞入 05/06 节首条外栏
-          let y-max = page-y-max
-          for f in query(<osprey-mn-floor>) {
-            let fp = f.location().position()
-            if fp.page == my-pg and fp.y >= last-y - 1mm {
-              y-max = calc.min(y-max, fp.y - 3.5mm)
-            }
-          }
-          y-max = calc.max(y-min + 10mm, y-max)
-
-          let solved = _solve-page-notes(page-notes, y-min, y-max, mn-gap)
-          placed-y = solved.at(str(my-id), default: my-anchor-y)
-        }
-
-        let left-pg = is-left-pg(my-pg)
-        let target-x = if left-pg { edge-outer } else { gutter-inner + main-col-w + col-gap }
-        place(
-          top + left,
-          dx: target-x - pos.x,
-          dy: placed-y - pos.y,
-          m-box,
-        )
+        [#metadata((
+          id: my-id,
+          page: pos.page,
+          anchor-y: pos.y - cap-lift,
+          height: my-h,
+          box: m-box,
+        )) <osprey-mn>]
       }
     })
 
-    // 紧贴正文首行内联挂载，与普通段落共享完全一致的段距与自然断页
     context {
       let par-gap = if text.lang == "en" { 1.08em } else { 1.32em }
       block(
@@ -475,7 +493,6 @@
   }
 }
 
-// 语义别名
 #let flow-para = paired-para
 
 // --- 5. 语义组件别名 ---
@@ -627,7 +644,6 @@
 }
 
 #let sec-heading(num, title) = {
-  // 05/06 节标题本身也充当同页流式边注下界，避免 04 节边注拖入 05 节标题区
   if num == "05" or num == "06" {
     [#metadata("floor") <osprey-mn-floor>]
   }
